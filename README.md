@@ -210,7 +210,7 @@ Quill's model runs in `inkllm`, a small program around llama.cpp that Quill talk
 
 ## Build it yourself
 
-The build runs on macOS (Apple Silicon or Intel) and on Linux. On Linux, the simplest way is an Alpine container with `clang llvm lld cmake samurai python3 e2fsprogs e2fsprogs-extra perl-utils curl zip`. On macOS:
+The build runs on macOS (Apple Silicon or Intel) and on Linux. On Linux, the simplest way is an Alpine container with `clang llvm lld cmake samurai python3 e2fsprogs e2fsprogs-extra perl-utils curl zip binutils`, and with Docker `tools/in-alpine.sh 'QUICK_ONLY=1 tools/fetch.sh && tools/release.sh 1.1.0'` does it all. GitHub Actions does the same on every push and keeps the zip as a download, and a `v*` tag publishes it as a release. On macOS:
 
 ```bash
 brew install llvm lld cmake ninja e2fsprogs

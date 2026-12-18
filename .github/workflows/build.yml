@@ -1,0 +1,83 @@
+# Every push and pull request runs the tests under ASan and UBSan and builds
+# the Kindle install package (all apps, Quill, Doom and the Linux image) as a
+# downloadable artifact. A v* tag, or running the workflow by hand with a
+# version, also publishes the package as a GitHub release.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 1.2.0 (a hyphen, as in 1.2.0-rc.1, makes a prerelease)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run the tests under ASan and UBSan
+        env:
+          CC: clang
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: for t in src/test/*.sh; do echo "== $t"; sh "$t"; done
+
+  package:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        name: Pick the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          case "$GITHUB_REF_TYPE" in
+            tag) V=${GITHUB_REF_NAME#v} ;;
+            *) V=${INPUT_VERSION:-${GITHUB_SHA::7}} ;;
+          esac
+          case "$V" in ""|*[!0-9A-Za-z.-]*) echo "bad version: $V" >&2; exit 1 ;; esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      # The sysroot, Alpine packages, llama.cpp, the Doom WAD and the quick
+      # model: about 300 MB that rarely change.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: downloads
+          key: downloads-${{ hashFiles('tools/fetch.sh', 'tools/get-models.sh', 'tools/apkdeps.py', 'build-rootfs.sh') }}
+      - name: Cross-build everything and the install package
+        run: tools/in-alpine.sh "QUICK_ONLY=1 tools/fetch.sh && tools/release.sh ${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/Inkwell-${{ steps.version.outputs.version }}.zip
+          archive: false
+          retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    needs: [test, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Inkwell-${{ needs.package.outputs.version }}.zip
+          path: dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.package.outputs.version }}
+        run: |
+          cd dist && sha256sum "Inkwell-$V.zip" > SHA256SUMS && cd ..
+          case "$V" in *-*) PRE=--prerelease ;; *) PRE= ;; esac
+          gh release create "v$V" dist/* --target "$GITHUB_SHA" --title "Inkwell $V" \
+            --notes-file .github/release-notes.md $PRE
