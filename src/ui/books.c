@@ -19,7 +19,9 @@
  * Hold a word for half a second to look it up in the StarDict dictionaries
  * in documents/dictionaries (see stardict.h), or download WordNet from
  * the card when there are none; the magnifier in the menu looks up a
- * typed word.
+ * typed word. Drag after the hold to stretch it over a passage and
+ * highlight it or add a note (see highlightui.h); Highlights in the menu
+ * lists them and exports them for a computer.
  * Usage: books           the library of /mnt/us/documents
  *        books <file> [title]  open one file, and Back leaves (arXiv uses this) */
 #include "ui.h"
@@ -42,6 +44,7 @@
 #include "wordsel.h"
 #include "stardict.h"
 #include "lookup.h"
+#include "highlights.h"
 
 #define HOLD_MS 500 /* how long a finger rests on a word to look it up */
 
@@ -285,12 +288,13 @@ static unsigned long fnv(const char *s) {
     while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
     return h;
 }
-static void state_path(const char *doc, char *out, int n) { snprintf(out, n, STATE_DIR "/%08lx.txt", fnv(doc)); }
+/* The file beside the reader state for doc with the extension ext, such as ".txt". */
+static void state_path(const char *doc, const char *ext, char *out, int n) { snprintf(out, n, STATE_DIR "/%08lx%s", fnv(doc), ext); }
 
 static void save_state(void) {
     char p[600];
     mkdir(STATE_DIR, 0755);
-    state_path(bk.path, p, sizeof p);
+    state_path(bk.path, ".txt", p, sizeof p);
     FILE *f = save_begin(p);
     if (!f) return;
     fprintf(f, "path %s\ntitle %s\npage %d\npages %d\nem %d\nmode %d\nturn %d\nopened %ld\n", bk.path, bk.title, bk.page,
@@ -303,7 +307,7 @@ static void save_state(void) {
  * bookmarks. */
 static void load_state(const char *doc, book *b) {
     char p[600], line[700];
-    state_path(doc, p, sizeof p);
+    state_path(doc, ".txt", p, sizeof p);
     FILE *f = fopen(p, "r");
     if (!f) return;
     while (fgets(line, sizeof line, f)) {
@@ -569,6 +573,7 @@ static void draw_footer(void) {
     text(&f_ui, 26, MARGIN, VIEW_H + 18, t, 0x50);
 }
 
+static void paint_highlights(void); /* highlightui.h */
 static void draw_page(void) {
     fill(0, 0, W, VIEW_H, WHITE);
     if (prepare()) {
@@ -587,6 +592,7 @@ static void draw_page(void) {
             pg_y = dy - p.y;
         }
         blit_dither = 0;
+        paint_highlights();
     }
     if (marked(bk.page) >= 0) ribbon(W - 90, 0, 1);
     draw_footer();
@@ -690,7 +696,7 @@ static int show_marks(void) {
 /* ---- the menu --------------------------------------------------------------------- */
 
 #define MENU_Y (H - 330)
-static rect m_mark, m_text, m_find, m_slider, m_b[4];
+static rect m_mark, m_text, m_find, m_slider, m_notes, m_b[4];
 static int m_nb;
 
 static void draw_menu(void) {
@@ -715,6 +721,8 @@ static void draw_menu(void) {
     fill(0, MENU_Y, W, 2, BLACK);
     snprintf(pgline, sizeof pgline, "Page %d of %d", bk.page + 1, bk.pages);
     text(&f_ui_bold, 32, MARGIN, MENU_Y + 28, pgline, BLACK);
+    m_notes = bk.comic ? (rect){0, 0, 0, 0} : (rect){W - MARGIN - 260, MENU_Y + 14, 260, 64};
+    if (!bk.comic) pill(m_notes, "Highlights", 0);
     m_slider = (rect){MARGIN, MENU_Y + 80, W - 2 * MARGIN, 80};
     int y = m_slider.y + 40, kx = MARGIN + (int)((W - 2 * MARGIN) * (bk.pages > 1 ? bk.page / (float)(bk.pages - 1) : 0));
     rrect_fill(MARGIN, y - 5, W - 2 * MARGIN, 10, 5, 0xC0);
@@ -772,22 +780,21 @@ static void look_up(const char *word, int at_top, int whole) {
     flip();
 }
 
+#include "highlightui.h"
+
 /* A finger has rested on the page at (x, y): the word there turns black
- * until the finger lifts, and its card opens over the other half. */
+ * until the finger lifts, and its card opens over the other half. A drag
+ * first stretches it over a passage to highlight. */
 static void hold_word(int x, int y) {
-    char text[WORD_MAX * 2];
+    char text[HL_TEXT];
     load_words();
     int i = word_at(&words, x, y);
     if (i < 0) { while (input_wait(-1).type != EV_TAP) {} return; }
-    selection s = word_selection(&words, i);
-    for (int k = s.first; k <= s.last; k++) {
-        rect r = words.w[k].r;
-        invert(r.x, r.y, r.w, r.h);
-        refresh(r.x, r.y, r.w, r.h, WF_A2, 0, 0);
-    }
-    while (input_wait(-1).type != EV_TAP) {}
+    selection s;
+    int stretched = drag_selection(i, &s);
     selection_text(&words, s, text, sizeof text);
-    look_up(text, words.w[i].r.y > VIEW_H / 2, 0);
+    if (stretched) passage_menu(s, text);
+    else look_up(text, words.w[i].r.y > VIEW_H / 2, 0);
 }
 
 /* ---- reading ---------------------------------------------------------------------- */
@@ -824,6 +831,7 @@ static int open_book(const char *path) {
     bk.opened = (long)time(0);
     pg_page = -1;
     save_state();
+    notes_load();
     return 0;
 }
 
@@ -983,6 +991,7 @@ static void read_book(void) {
             if (hit(back_btn, e.x, e.y)) press_on(back_btn);
             if (hit(m_text, e.x, e.y)) press_on(m_text);
             if (hit(m_find, e.x, e.y)) press_on(m_find);
+            if (hit(m_notes, e.x, e.y)) press_on(m_notes);
             for (int i = 0; i < m_nb; i++) if (hit(m_b[i], e.x, e.y)) press_on(m_b[i]);
             continue;
         }
@@ -1022,6 +1031,15 @@ static void read_book(void) {
             draw_page();
             if (typed && word[0]) look_up(word, 0, 1);
             else flip();
+            continue;
+        }
+        if (hit(m_notes, e.x, e.y)) {
+            press_forget();
+            int target = show_highlights();
+            if (target >= 0) { bk.page = target; bk.part = 0; save_state(); }
+            menu = 0;
+            draw_page();
+            flip();
             continue;
         }
         if (hit(m_mark, e.x, e.y)) {
