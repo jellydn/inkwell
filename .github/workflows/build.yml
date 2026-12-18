@@ -72,6 +72,7 @@ jobs:
         with:
           name: Inkwell-${{ needs.package.outputs.version }}.zip
           path: dist
+          skip-decompress: true # keep the zip; by default it is unpacked
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
