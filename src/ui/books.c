@@ -747,12 +747,13 @@ static void draw_menu(void) {
 
 static page_words words;
 
-/* Reads the words on the page from MuPDF, each with its box on the screen.
- * The helper answers one w line per word and then ok. */
-static void load_words(void) {
+/* Reads the words on a page from MuPDF, each with its box on the screen as
+ * the current page is drawn. The helper answers one w line per word and
+ * then ok. */
+static void load_words(int page) {
     char cmd[32], line[600], text[64];
     words.n = 0;
-    int n = snprintf(cmd, sizeof cmd, "words\t%d\n", bk.page);
+    int n = snprintf(cmd, sizeof cmd, "words\t%d\n", page);
     helper_timeout = HELPER_TIMEOUT_MS;
     if (rin < 0 || write(rin, cmd, n) < 0) return;
     while (helper_line(line, sizeof line) && line[0] == 'w') {
@@ -787,7 +788,7 @@ static void look_up(const char *word, int at_top, int whole) {
  * first stretches it over a passage to highlight. */
 static void hold_word(int x, int y) {
     char text[HL_TEXT];
-    load_words();
+    load_words(bk.page);
     int i = word_at(&words, x, y);
     if (i < 0) { while (input_wait(-1).type != EV_TAP) {} return; }
     selection s;

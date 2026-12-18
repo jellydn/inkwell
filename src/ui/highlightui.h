@@ -71,7 +71,7 @@ static void paint_highlights(void) {
     int near = 0;
     for (int i = 0; i < nhls && !near; i++) near = hl_near(&hls[i], bk.page, bk.pages);
     if (bk.comic || !near) return;
-    load_words();
+    load_words(bk.page);
     tokens_build(&words, &page_toks);
     for (int i = 0; i < nhls; i++) {
         selection s;
@@ -183,18 +183,17 @@ static int highlight_screen(int i) {
 /* The page highlight i is on now: its saved place, and for a book that
  * reflows, the nearest page around it where its words are. */
 static int highlight_page(int i) {
-    int est = (int)(hls[i].pos * bk.pages), was = bk.page, at = est, reach = (int)hl_reach(bk.pages);
+    int est = (int)(hls[i].pos * bk.pages), at = est, reach = (int)hl_reach(bk.pages);
     if (bk.reflow) toast("Finding the highlight...");
     for (int d = 0, found = 0; bk.reflow && d <= 2 * reach && !found; d++) {
         selection s;
-        bk.page = est + (d % 2 ? (d + 1) / 2 : -d / 2); /* est, est + 1, est - 1, est + 2, ... */
-        if (bk.page < 0 || bk.page >= bk.pages) continue;
-        load_words();
+        int page = est + (d % 2 ? (d + 1) / 2 : -d / 2); /* est, est + 1, est - 1, est + 2, ... */
+        if (page < 0 || page >= bk.pages) continue;
+        load_words(page);
         tokens_build(&words, &page_toks);
-        found = hl_find(&page_toks, words.n, &hls[i], bk.page, bk.pages, &s);
-        if (found) at = bk.page;
+        found = hl_find(&page_toks, words.n, &hls[i], page, bk.pages, &s);
+        if (found) at = page;
     }
-    bk.page = was;
     return at < 0 ? 0 : at >= bk.pages ? bk.pages - 1 : at;
 }
 
