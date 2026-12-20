@@ -39,6 +39,14 @@ if [ ! -f $D/sysroot/usr/lib/libc.a ]; then
     done
 fi
 
+# stb_image for show-picture, from Alpine's stb package (header only).
+if [ ! -f $D/sysroot/usr/include/stb_image.h ]; then
+    rp=$(python3 tools/apkdeps.py --exact $D/APKINDEX.community stb)
+    p=${rp#*/}
+    get "$ALPINE/community/armv7/$p.apk" "$D/alpine-dev/$p.apk"
+    tar -xzf "$D/alpine-dev/$p.apk" -C $D/sysroot usr/include/stb_image.h 2>/dev/null
+fi
+
 get https://github.com/ggml-org/llama.cpp/archive/refs/tags/v0.7.0.tar.gz $D/llama/src.tar.gz \
     55d67acf3ad2ad747a9bbeb75f9f0e173dbcc0d1753a471038a90c819421c5e1
 [ -d $D/llama/llama.cpp-0.7.0 ] || tar -xzf $D/llama/src.tar.gz -C $D/llama

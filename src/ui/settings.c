@@ -1,4 +1,5 @@
-/* settings: restart, power off, the stock Kindle UI, the passcode (lock.h),
+/* settings: restart, power off, the stock Kindle UI, the sleep screen
+ * (sleep.h), the passcode (lock.h),
  * software updates (the update screen), a graph of the battery over the
  * last day (own-init logs it every ten minutes), and an About card with
  * what the device is doing. Exits 10, 11 or 12 to ask home (and through it
@@ -19,7 +20,7 @@ static void read_str(const char *path, char *out, int n) {
     if (f) { if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0; fclose(f); }
 }
 
-static rect restart_btn, off_btn, kindle_btn, passcode_btn, update_btn;
+static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn;
 
 static void about_row(int *y, const char *k, const char *v) {
     char fit[120];
@@ -83,12 +84,14 @@ static void draw(void) {
     char hash[160];
     restart_btn = (rect){MARGIN, 186, bw, 100};
     off_btn = (rect){MARGIN + bw + 40, 186, bw, 100};
-    kindle_btn = (rect){MARGIN, 306, W - 2 * MARGIN, 100};
+    kindle_btn = (rect){MARGIN, 306, bw, 100};
+    sleep_btn = (rect){MARGIN + bw + 40, 306, bw, 100};
     passcode_btn = (rect){MARGIN, 426, bw, 100};
     update_btn = (rect){MARGIN + bw + 40, 426, bw, 100};
     pill(restart_btn, "Restart", 0);
     pill(off_btn, "Power off", 0);
-    pill(kindle_btn, "Open the stock Kindle UI once", 0);
+    pill(kindle_btn, "Kindle UI once", 0);
+    pill(sleep_btn, "Sleep screen", 0);
     pill(passcode_btn, passcode_load(hash, sizeof hash) ? "Passcode: on" : "Passcode: off", 0);
     pill(update_btn, "Software update", 0);
 
@@ -178,6 +181,138 @@ static const char *passcode_turn_off(void) {
     return passcode_clear() ? "Couldn't remove the passcode" : "Passcode off";
 }
 
+/* ---- the sleep screen page ------------------------------------------------ */
+
+/* The choices, from /etc/own/sleep-screens (see sleep.h). */
+#ifndef SLEEP_SCREENS
+#define SLEEP_SCREENS "/etc/own/sleep-screens"
+#endif
+#define MAX_SCREENS 6
+static struct { char label[48], value[300]; rect r; } screens[MAX_SCREENS];
+static int nscreens;
+static const int refresh_choices[5] = {0, 15, 30, 60, 180};
+static const char *const refresh_labels[5] = {"Off", "15 min", "30 min", "1 hour", "3 hours"};
+static rect refresh_btns[5];
+
+static void screens_load(void) {
+    FILE *f = fopen(SLEEP_SCREENS, "r");
+    char line[400], cmd[300];
+    nscreens = 0;
+    while (f && nscreens < MAX_SCREENS && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *bar = strchr(line, '|');
+        if (line[0] == '#' || !bar) continue;
+        *bar = 0;
+        if (strcmp(bar + 1, "night") && !sleep_command(bar + 1, cmd, sizeof cmd)) continue;
+        snprintf(screens[nscreens].label, sizeof screens[0].label, "%s", line);
+        snprintf(screens[nscreens].value, sizeof screens[0].value, "%s", bar + 1);
+        nscreens++;
+    }
+    if (f) fclose(f);
+    if (!nscreens) { snprintf(screens[0].label, sizeof screens[0].label, "Night sky"); snprintf(screens[0].value, sizeof screens[0].value, "night"); nscreens = 1; }
+}
+
+/* The sleep screen now as a command, "" for the night sky, and how often
+ * it updates. */
+static void sleep_current(char *cmd, int n, int *minutes) {
+    sleep_hook h;
+    if (sleep_hook_load(&h)) { snprintf(cmd, n, "%s", h.cmd); *minutes = h.minutes; return; }
+    char m[16];
+    cmd[0] = 0;
+    *minutes = conf_get(SLEEP_CONF, "refresh_minutes", m, sizeof m) ? atoi(m) : 30;
+}
+
+/* 1 when choice i is the sleep screen now (cur from sleep_current). */
+static int screen_is(int i, const char *cur) {
+    char cmd[300];
+    if (!sleep_command(screens[i].value, cmd, sizeof cmd)) return !cur[0];
+    return !strcmp(cmd, cur);
+}
+
+static void sleep_draw(void) {
+    char cur[300];
+    int minutes;
+    sleep_current(cur, sizeof cur, &minutes);
+    header("Sleep screen");
+    text(&f_ui, 34, MARGIN, 200, "Shown while the Kindle sleeps.", 0x40);
+    int y = 280;
+    for (int i = 0; i < nscreens; i++, y += 124) {
+        screens[i].r = (rect){MARGIN, y, W - 2 * MARGIN, 100};
+        pill(screens[i].r, screens[i].label, screen_is(i, cur));
+    }
+    for (int i = 0; i < 5; i++) refresh_btns[i] = (rect){0, 0, 0, 0};
+    if (!cur[0]) { flip(); return; }
+    y += 50;
+    text(&f_serif_bold, 52, MARGIN, y, "Update while asleep", BLACK);
+    text(&f_ui, 30, MARGIN, y + 80, "The Kindle wakes this often to update it.", 0x40);
+    text(&f_ui, 30, MARGIN, y + 125, "Each wake costs a little battery.", 0x40);
+    int gw = (W - 2 * MARGIN - 4 * 20) / 5;
+    for (int i = 0; i < 5; i++) {
+        refresh_btns[i] = (rect){MARGIN + i * (gw + 20), y + 200, gw, 100};
+        pill(refresh_btns[i], refresh_labels[i], refresh_choices[i] == minutes);
+    }
+    flip();
+}
+
+/* Shows a sleep screen the owner just picked for a few seconds, by running
+ * it as the Kindle does going to sleep. What to tell them, or 0 when it
+ * drew something. The page is drawn again after. */
+static const char *sleep_try(const char *value) {
+    sleep_hook h = {.minutes = 0};
+    if (!sleep_command(value, h.cmd, sizeof h.cmd)) return 0;
+    toast("Trying it...");
+    int r = sleep_hook_run(&h, "sleep", SLEEP_HOOK_MS);
+    if (r == -2) return 0;
+    if (r != 0) return "It drew nothing, so the night sky shows";
+    sleep(4);
+    return 0;
+}
+
+/* Picks the sleep screen and how often it updates. */
+static void sleep_page(void) {
+    screens_load();
+    sleep_draw();
+    for (;;) {
+        event e = input_wait(-1);
+        if (e.type == EV_POWER) { sleep_now(); continue; }
+        if (e.type == EV_DOWN) {
+            if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+            for (int i = 0; i < nscreens; i++) if (hit(screens[i].r, e.x, e.y)) press_on(screens[i].r);
+            for (int i = 0; i < 5; i++) if (hit(refresh_btns[i], e.x, e.y)) press_on(refresh_btns[i]);
+            continue;
+        }
+        if (e.type != EV_TAP) continue;
+        press_forget();
+        if (hit(back_btn, e.x, e.y)) return;
+        char cur[300];
+        int minutes, bad = 0;
+        const char *done = 0;
+        sleep_current(cur, sizeof cur, &minutes);
+        for (int i = 0; i < nscreens; i++) {
+            if (!hit(screens[i].r, e.x, e.y)) continue;
+            if (screens[i].value[0] == '/' && access(screens[i].value, F_OK)) {
+                done = "Copy linux/sleep.sh.example on the Kindle's drive to linux/sleep.sh first";
+                continue;
+            }
+            /* The first sleep.conf takes over from dashboard.conf, with
+             * how often it updated. */
+            if (access(SLEEP_CONF, F_OK)) bad |= conf_set(SLEEP_CONF, "refresh_minutes", minutes ? "30" : "0");
+            bad |= conf_set(SLEEP_CONF, "sleep_screen", screens[i].value);
+            if (!bad) done = sleep_try(screens[i].value);
+        }
+        for (int i = 0; i < 5; i++) {
+            if (!hit(refresh_btns[i], e.x, e.y)) continue;
+            char v[8];
+            snprintf(v, sizeof v, "%d", refresh_choices[i]);
+            bad |= conf_set(SLEEP_CONF, "refresh_minutes", v);
+        }
+        if (bad) done = "Couldn't save the setting";
+        screen_taken_back();
+        sleep_draw();
+        if (done) { toast(done); sleep(3); sleep_draw(); }
+    }
+}
+
 /* ---- the passcode page ---------------------------------------------------- */
 
 static const int grace_choices[4] = {0, 1, 5, 15};
@@ -246,6 +381,7 @@ int main(void) {
             else if (hit(restart_btn, e.x, e.y)) press_on(restart_btn);
             else if (hit(off_btn, e.x, e.y)) press_on(off_btn);
             else if (hit(kindle_btn, e.x, e.y)) press_on(kindle_btn);
+            else if (hit(sleep_btn, e.x, e.y)) press_on(sleep_btn);
             else if (hit(passcode_btn, e.x, e.y)) press_on(passcode_btn);
             else if (hit(update_btn, e.x, e.y)) press_on(update_btn);
             continue;
@@ -258,6 +394,12 @@ int main(void) {
         if (hit(kindle_btn, e.x, e.y)) return 10;
         if (hit(update_btn, e.x, e.y)) {
             if (run_update() == 11) return 11;
+            draw();
+            continue;
+        }
+        if (hit(sleep_btn, e.x, e.y)) {
+            sleep_page();
+            screen_taken_back();
             draw();
             continue;
         }

@@ -1,0 +1,18 @@
+#!/bin/sh
+# A sleep screen: the pictures in the pictures folder on the Kindle's drive,
+# one after the other, the next each time the Kindle goes to sleep or wakes
+# to update. No Wi-Fi needed. Copy this to sleep.sh in the linux folder on
+# the Kindle's drive and pick "Your script" in Settings, under Sleep screen,
+# where "Update while asleep" sets how often the picture changes.
+# PNG, JPEG or PGM pictures; 1072x1448 fills the screen.
+
+DIR=/mnt/us/pictures
+NEXT=/mnt/us/linux/sleep-slideshow.next # how many have been shown
+
+list=$(ls "$DIR" 2>/dev/null | grep -iE '\.(png|jpe?g|pgm)$')
+count=$(printf '%s\n' "$list" | grep -c .)
+[ "$count" -gt 0 ] || exit 1
+n=$(cat "$NEXT" 2>/dev/null)
+case "$n" in '' | *[!0-9]*) n=0 ;; esac
+echo $((n + 1)) > "$NEXT"
+show-picture "$DIR/$(printf '%s\n' "$list" | sed -n "$((n % count + 1))p")"
