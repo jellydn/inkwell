@@ -1,9 +1,9 @@
 #!/bin/sh
 # A sleep screen: the pictures in the pictures folder on the Kindle's drive,
 # one after the other, the next each time the Kindle goes to sleep or wakes
-# to update. No Wi-Fi needed. Copy this to sleep.sh in the linux folder on
-# the Kindle's drive and pick "Your script" in Settings, under Sleep screen,
-# where "Update while asleep" sets how often the picture changes.
+# Inkwell runs sleep.sh as root. Copy this to sleep.sh in the linux folder
+# on the Kindle's drive and pick "Your script" in Settings, under Sleep
+# screen; on Paperwhite 4, "Update while asleep" sets how often it advances.
 # PNG, JPEG or PGM pictures; 1072x1448 fills the screen.
 
 DIR=/mnt/us/pictures

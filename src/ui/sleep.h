@@ -92,14 +92,15 @@ static void draw_night(void) {
  *     refresh_minutes = 30
  *
  * sleep_screen is a program or shell script by its full path, or the name
- * of one in /usr/local/bin such as dashboard, or night. It is run with one
- * word: "sleep" as the Kindle goes to sleep, then "wake" each time the wake
- * alarm wakes it, every refresh_minutes (30 when left out, 0 never). It
- * draws on the panel itself (show-picture does that for a picture), and
- * does whatever else it needs, such as waiting for Wi-Fi (wait-online) and
- * fetching. After "sleep" it exits 0 when it drew something; anything else,
- * and the night sky is drawn. Each run may take up to SLEEP_HOOK_MS, and the
- * power button stops it. The Kindle suspends again after each "wake".
+ * of one in /usr/local/bin such as dashboard, or night. It is run with
+ * Inkwell's root privileges and one word: "sleep" as the Kindle goes to
+ * sleep, then (on PW4) "wake" each time the wake alarm wakes it, every
+ * refresh_minutes (0 when left out, meaning never). It draws on the panel
+ * itself (show-picture does that for a picture), and does whatever else it
+ * needs, such as waiting for Wi-Fi (wait-online) and fetching. After
+ * "sleep" it exits 0 when it drew something; anything else, and the night
+ * sky is drawn. Each run may take up to SLEEP_HOOK_MS, and the power
+ * button stops it. The Kindle suspends again after each "wake".
  *
  * Settings writes this file, and /etc/own/sleep-screens lists the choices
  * it offers. Without sleep.conf, sleep_screen = yes in linux/dashboard.conf,
@@ -116,6 +117,9 @@ static void draw_night(void) {
 #endif
 #ifndef RTC_DIR
 #define RTC_DIR "/sys/class/rtc"
+#endif
+#ifndef SLEEP_WLAN
+#define SLEEP_WLAN "/usr/local/bin/wlan"
 #endif
 #ifndef SLEEP_HOOK_MS
 #define SLEEP_HOOK_MS 90000 /* the most one run of the sleep screen may take */
@@ -198,7 +202,7 @@ typedef struct { char cmd[300]; int minutes; } sleep_hook;
 /* 1 when something other than the night sky is the sleep screen. */
 static int sleep_hook_load(sleep_hook *h) {
     char v[300];
-    h->minutes = 30;
+    h->minutes = 0;
     if (access(SLEEP_CONF, F_OK) == 0) {
         conf_get(SLEEP_CONF, "sleep_screen", v, sizeof v);
         if (!sleep_command(v, h->cmd, sizeof h->cmd)) return 0;
@@ -216,32 +220,64 @@ static int sleep_hook_load(sleep_hook *h) {
 }
 
 /* Seconds until the next wake, or 0 to sleep until the power button:
- * refresh_minutes = 0, or a nearly flat battery. */
+ * PW4 only (until PW3 RTC wake is tested), refresh_minutes > 0, and enough
+ * battery. */
 static long sleep_hook_interval(const sleep_hook *h) {
     char cap[8];
-    if (!h->minutes) return 0;
+    if (!board_pw4() || !h->minutes) return 0;
     board_read(BATTERY_CAPACITY, cap, sizeof cap);
     if (cap[0] && atoi(cap) < SLEEP_LOW_BATTERY) return 0;
     return h->minutes * 60L;
 }
 
-/* Sets a wake alarm secs from now on every clock (0 only clears them) and
- * returns how many took it. Which clock can wake a suspended Kindle differs
- * between models, and an alarm on one that can't does nothing. The kernel
- * refuses a new alarm over one that is set, so each is cleared first. */
-static int rtc_alarm(long secs) {
-    int set = 0;
+/* 1 when wakealarm at path has no alarm set (empty or "0"), 0 when an
+ * alarm is already set or the file can't be read. */
+static int rtc_alarm_free(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char b[64];
+    size_t k = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    b[k] = 0;
+    char *p = b;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (!*p) return 1;
+    char *e = p;
+    while (*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n') e++;
+    char *t = e;
+    while (*t == ' ' || *t == '\t' || *t == '\r' || *t == '\n') t++;
+    if (*t) return 0;
+    *e = 0;
+    return !strcmp(p, "0");
+}
+
+/* Sets a wake alarm secs from now on every free writable clock without
+ * touching pre-existing alarms, and returns a bitmask of the clocks this
+ * sleep cycle armed so only those are cleared on resume. */
+static unsigned rtc_alarm_set(long secs) {
+    unsigned owned = 0;
+    if (secs <= 0) return 0;
     for (int n = 0; n < 4; n++) {
         char path[160];
         snprintf(path, sizeof path, "%s/rtc%d/wakealarm", RTC_DIR, n);
-        if (access(path, W_OK)) continue;
+        if (access(path, R_OK | W_OK) || !rtc_alarm_free(path)) continue;
+        FILE *f = fopen(path, "w");
+        if (!f) continue;
+        int ok = fprintf(f, "+%ld\n", secs) > 0;
+        if (fclose(f) == 0 && ok) owned |= 1u << n;
+    }
+    return owned;
+}
+
+/* Clears only the wake alarms armed by rtc_alarm_set(). */
+static void rtc_alarm_clear(unsigned owned) {
+    for (int n = 0; n < 4; n++) {
+        if (!(owned & (1u << n))) continue;
+        char path[160];
+        snprintf(path, sizeof path, "%s/rtc%d/wakealarm", RTC_DIR, n);
         FILE *f = fopen(path, "w");
         if (f) { fputs("0\n", f); fclose(f); }
-        if (secs <= 0 || !(f = fopen(path, "w"))) continue;
-        int ok = fprintf(f, "+%ld\n", secs) > 0;
-        set += (fclose(f) == 0) && ok;
     }
-    return set;
 }
 
 /* Runs wlan up or down and waits for it ("up" returns at once). */
@@ -253,7 +289,7 @@ static int wlan(const char *arg) {
         /* The screen and input stay with the app, not with wpa_supplicant
          * and udhcpc, which wlan starts and which outlive it. */
         for (int fd = 3; fd < 256; fd++) close(fd);
-        execl("/usr/local/bin/wlan", "wlan", arg, (char *)0);
+        execl(SLEEP_WLAN, "wlan", arg, (char *)0);
         _exit(127);
     }
     int st;
@@ -376,7 +412,7 @@ static void sleep_panel(void) {
         int pw4 = board_pw4(), fired = 0; /* fired: it is time to run the sleep screen again */
         int ok = !pw4 || wlan("down");
         if (ok) {
-            int armed = secs > 0 && rtc_alarm(secs) > 0;
+            unsigned armed = secs > 0 ? rtc_alarm_set(secs) : 0;
             if (secs > 0 && !armed) fprintf(stderr, "sleep: no clock took a wake alarm, the sleep screen stays as it is\n");
             long t0 = BOOT_SECS();
             /* Always a pair: a refused suspend logs both in the same second. */
@@ -385,13 +421,12 @@ static void sleep_panel(void) {
             if (ok) { ok = fputs("mem\n", f) >= 0; ok = (fclose(f) == 0) && ok; }
             battery_note("Resume");
             long slept = BOOT_SECS() - t0;
-            if (armed) rtc_alarm(0);
+            if (armed) rtc_alarm_clear(armed);
             /* The alarm woke us if its time has come and the power button,
              * whose press arrives a moment after the wake, wasn't pressed. */
             fired = ok && armed && slept >= secs - 2 && !wait_for_power(300);
         }
-        /* A Kindle that can't suspend waits out the time awake instead. */
-        if (!ok && keys) fired = !wait_for_power(secs > 0 ? secs * 1000L : -1);
+        if (!ok && keys) wait_for_power(-1);
         if (pw4) wlan("up"); /* in the background: the sleep screen waits for it if it needs it */
         if (!fired) break;
         woke = sleep_hook_run(h, "wake", SLEEP_HOOK_MS) == -2;

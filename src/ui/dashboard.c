@@ -11,6 +11,7 @@
  * Usage: dashboard           the app
  *        dashboard sleep     as the sleep screen (sleep.h): draw the page as
  *                            last fetched, or exit 3 if it isn't set up
+ *                            (--sleep is kept as an alias for custom scripts)
  *        dashboard wake      after a wake alarm: wait for Wi-Fi, fetch, and
  *                            draw the page again if it changed */
 #include "ui.h"
@@ -663,7 +664,8 @@ static void show_page(int flash) {
 
 int main(int argc, char **argv) {
     load_conf();
-    int asleep = argc > 1 && !strcmp(argv[1], "sleep"), woken = argc > 1 && !strcmp(argv[1], "wake");
+    int asleep = argc > 1 && (!strcmp(argv[1], "sleep") || !strcmp(argv[1], "--sleep"));
+    int woken = argc > 1 && !strcmp(argv[1], "wake");
     if ((asleep || woken) && !has_conf) return 3;
     if (woken && fetch_for_sleep() != 0) return 0; /* nothing new to draw */
     if (fb_open() || fonts_load()) return 1;

@@ -22,11 +22,12 @@ static char wifi_flag[512], awake_flag[512], power_state[512], battery_log[512],
 #define BATTERY_LOG battery_log
 #define BATTERY_CAPACITY capacity
 #define AWAKE_SECS 1
-static char sleep_conf[512], bin_dir[512], dash_conf[512], rtc_dir[512];
+static char sleep_conf[512], bin_dir[512], dash_conf[512], rtc_dir[512], wlan_bin[512];
 #define SLEEP_CONF sleep_conf
 #define SLEEP_BIN_DIR bin_dir
 #define DASHBOARD_CONF dash_conf
 #define RTC_DIR rtc_dir
+#define SLEEP_WLAN wlan_bin
 #define SLEEP_HOOK_MS 5000
 static long fake_clock(void);
 #define BOOT_SECS() fake_clock()
@@ -78,6 +79,23 @@ static void press_power(void) {
     if (write(press[1], &ev, sizeof ev) != (ssize_t)sizeof ev) exit(2);
 }
 
+/* Sends a power press once wait_file has been written, so an earlier
+ * sleep_hook_run("sleep") finishes before the button arrives. */
+static pid_t press_after(const char *wait_file) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < 200; i++) {
+            struct stat st;
+            if (stat(wait_file, &st) == 0 && st.st_size > 0) break;
+            usleep(10000);
+        }
+        press_power();
+        _exit(0);
+    }
+    if (pid < 0) exit(2);
+    return pid;
+}
+
 /* Sleeps once from a clean log and state file; returns the seconds asleep. */
 static double sleep_once(char *log, size_t n) {
     put(power_state, "");
@@ -126,6 +144,7 @@ static int night_drawn(void) { return moon_seen != 0x42; }
 
 static void sleep_screen(const char *dir) {
     char path[600], ran[256], log[512], state[64], hook[600], script[600];
+    char alarm1[600], wlan_ran_path[600], wlan_exit_path[600], wlan_ran[256];
     snprintf(sleep_conf, sizeof sleep_conf, "%s/sleep.conf", dir);
     snprintf(dash_conf, sizeof dash_conf, "%s/dashboard.conf", dir);
     snprintf(bin_dir, sizeof bin_dir, "%s", dir);
@@ -133,17 +152,27 @@ static void sleep_screen(const char *dir) {
     snprintf(script, sizeof script, "%s/sleep.sh", dir);
     snprintf(rtc_dir, sizeof rtc_dir, "%s/rtc", dir);
     snprintf(alarm_file, sizeof alarm_file, "%s/rtc/rtc0/wakealarm", dir);
-    /* rtc0 takes a wake alarm, rtc1 has none */
+    snprintf(alarm1, sizeof alarm1, "%s/rtc/rtc1/wakealarm", dir);
+    snprintf(wlan_bin, sizeof wlan_bin, "%s/wlan", dir);
+    snprintf(wlan_ran_path, sizeof wlan_ran_path, "%s/wlan.ran", dir);
+    snprintf(wlan_exit_path, sizeof wlan_exit_path, "%s/wlan.exit", dir);
+    /* rtc0 takes a wake alarm, rtc1 has none initially */
     snprintf(path, sizeof path, "%s/rtc/rtc0", dir);
     if (mkdir(rtc_dir, 0700) || mkdir(path, 0700)) exit(2);
     snprintf(path, sizeof path, "%s/rtc/rtc1", dir);
     if (mkdir(path, 0700)) exit(2);
     put(alarm_file, "");
+    /* Mock wlan helper for PW4 tests: records down/up and returns wlan.exit on down. */
+    char body[1200];
+    snprintf(body, sizeof body, "#!/bin/sh\necho \"$1\" >> '%s'\n"
+             "[ \"$1\" = down ] && exit \"$(cat '%s')\"\nexit 0\n", wlan_ran_path, wlan_exit_path);
+    put(wlan_bin, body);
+    chmod(wlan_bin, 0700);
+    put(wlan_exit_path, "0\n");
     /* The sleep screen notes how it was run, then sleeps for the seconds in
      * hook.slow and exits with the number in hook.exit. As a program in
      * SLEEP_BIN_DIR, and as a script that isn't executable, as on the
      * drive. */
-    char body[1200];
     snprintf(body, sizeof body, "#!/bin/sh\necho \"$1\" >> '%s/hook.ran'\n"
              "sleep \"$(cat '%s/hook.slow')\"\nexit \"$(cat '%s/hook.exit')\"\n", dir, dir, dir);
     put(hook, body);
@@ -171,7 +200,8 @@ static void sleep_screen(const char *dir) {
     check(!sleep_hook_load(&h), "sleep.conf takes over from dashboard.conf");
     unlink(dash_conf);
     put(sleep_conf, "# mine\n Sleep_Screen = MyScreen \r\n");
-    check(sleep_hook_load(&h) && !strcmp(h.cmd, hook) && h.minutes == 30, "a name is a program in the image's programs, every 30 minutes");
+    check(sleep_hook_load(&h) && !strcmp(h.cmd, hook) && h.minutes == 0,
+          "a name is a program in the image's programs, periodic wake off by default");
     put(sleep_conf, "sleep_screen = ../../mnt/us/run\n");
     check(!sleep_hook_load(&h), "a relative path is no name");
     snprintf(body, sizeof body, "sleep_screen = %s\nrefresh_minutes = 99999\n", script);
@@ -192,6 +222,19 @@ static void sleep_screen(const char *dir) {
     get(sleep_conf, conf, sizeof conf);
     check(!strcmp(conf, "sleep_screen = dashboard\n"), "with only that setting");
     put(sleep_conf, "sleep_screen = myscreen\nrefresh_minutes = 30\n");
+
+    /* PW3: sleep screen still runs on sleep, but periodic wake is off until
+     * PW3 RTC behavior is tested. */
+    board_is_pw4 = 0;
+    check(sleep_hook_load(&h) && sleep_hook_interval(&h) == 0, "PW3: periodic wake is disabled");
+    memset(fb, 0x42, (size_t)PITCH * H);
+    hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
+    check(!strcmp(ran, "sleep\n") && !night_drawn() && !alarm_seen[0][0] && suspend_logged(log),
+          "PW3: draws sleep screen and suspends once without arming an RTC alarm");
+
+    /* PW4: scheduled wake is active. */
+    board_is_pw4 = 1;
+    put(wlan_ran_path, "");
 
     /* Going to sleep: it draws, so the night sky doesn't. */
     memset(fb, 0x42, (size_t)PITCH * H);
@@ -218,12 +261,39 @@ static void sleep_screen(const char *dir) {
     check(!strcmp(ran, "sleep\nwake\nwake\nwake\n") && lines(log) == 8, "it is run at every wake, failing or not");
     put(ex, "0\n");
 
+    /* Pre-existing RTC alarms are preserved: never overwritten or cleared. */
+    put(alarm_file, "1700000000\n");
+    put(alarm1, "1700000500\n");
+    snprintf(path, sizeof path, "%s/hook.ran", dir);
+    put(path, "");
+    memset(alarm_seen, 0, sizeof alarm_seen);
+    fake_t = 0; fake_step = 1800; clock_calls = 0; step_calls = 2;
+    sleep_once(log, sizeof log);
+    get(path, ran, sizeof ran);
+    get(alarm_file, state, sizeof state);
+    check(!strcmp(state, "1700000000\n"), "pre-existing alarm on rtc0 is preserved");
+    get(alarm1, state, sizeof state);
+    check(!strcmp(state, "1700000500\n"), "pre-existing alarm on rtc1 is preserved");
+    check(!strcmp(ran, "sleep\n") && suspend_logged(log), "with all clocks occupied it suspends once without waking");
+
+    /* One occupied clock and one free clock: only the free clock is armed
+     * and cleared; the pre-existing alarm stays intact. */
+    put(alarm_file, "");
+    put(alarm1, "1700000500\n");
+    hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
+    check(!strcmp(ran, "sleep\nwake\n"), "free rtc0 still drives scheduled wakes");
+    get(alarm_file, state, sizeof state);
+    check(!strcmp(state, "0\n"), "owned rtc0 alarm is cleared on resume");
+    get(alarm1, state, sizeof state);
+    check(!strcmp(state, "1700000500\n"), "pre-existing rtc1 alarm is never cleared");
+    unlink(alarm1);
+
     /* The power button, not the alarm: awake after one suspend. */
     hook_sleep(dir, 0, ran, sizeof ran, log, sizeof log);
     check(!strcmp(ran, "sleep\n") && suspend_logged(log), "a wake before the alarm's time is the power button's");
 
     /* A script on the drive, without the execute bit, runs with sh. */
-    snprintf(body, sizeof body, "sleep_screen = %s\n", script);
+    snprintf(body, sizeof body, "sleep_screen = %s\nrefresh_minutes = 30\n", script);
     put(sleep_conf, body);
     hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
     check(!strcmp(ran, "sleep\nwake\n"), "a script that isn't executable runs with sh");
@@ -238,6 +308,44 @@ static void sleep_screen(const char *dir) {
     hook_sleep(dir, 1, ran, sizeof ran, log, sizeof log);
     check(!alarm_seen[0][0], "a nearly flat battery: no wake alarm");
     put(capacity, "57\n");
+
+    /* Failed wlan down: waits for power button, never arms RTC or loops wake. */
+    put(wlan_exit_path, "1\n");
+    put(wlan_ran_path, "");
+    put(alarm_file, "");
+    snprintf(path, sizeof path, "%s/hook.ran", dir);
+    put(path, "");
+    put(power_state, "");
+    put(battery_log, "");
+    pid_t wp = press_after(wlan_ran_path);
+    sleep_now();
+    waitpid(wp, 0, 0);
+    get(path, ran, sizeof ran);
+    get(alarm_file, state, sizeof state);
+    get(wlan_ran_path, wlan_ran, sizeof wlan_ran);
+    get(battery_log, log, sizeof log);
+    check(!strcmp(ran, "sleep\n") && !state[0] && !log[0] && !strcmp(wlan_ran, "down\nup\n"),
+          "failed wlan down waits for power without arming RTC or running wake");
+    put(wlan_exit_path, "0\n");
+
+    /* Refused kernel suspend: clears owned RTC alarm, waits for power button,
+     * never loops wake. */
+    put(wlan_ran_path, "");
+    put(alarm_file, "");
+    put(path, "");
+    unlink(power_state);
+    if (mkdir(power_state, 0700)) exit(2);
+    put(battery_log, "");
+    wp = press_after(battery_log);
+    sleep_now();
+    waitpid(wp, 0, 0);
+    rmdir(power_state);
+    get(path, ran, sizeof ran);
+    get(alarm_file, state, sizeof state);
+    get(wlan_ran_path, wlan_ran, sizeof wlan_ran);
+    get(battery_log, log, sizeof log);
+    check(!strcmp(ran, "sleep\n") && !strcmp(state, "0\n") && suspend_logged(log) && !strcmp(wlan_ran, "down\nup\n"),
+          "refused suspend clears owned alarm and waits for power without running wake");
 
     /* No clock takes an alarm: asleep until the button, as without one. */
     unlink(alarm_file);
@@ -266,6 +374,7 @@ static void sleep_screen(const char *dir) {
     check(b.tv_sec - a.tv_sec < 10 && night_drawn() && suspend_logged(log), "one that hangs is stopped, and the Kindle sleeps anyway");
     put(slow, "0\n");
 
+    board_is_pw4 = 0;
     unlink(sleep_conf);
 }
 

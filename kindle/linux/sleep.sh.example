@@ -4,10 +4,11 @@
 # the screen). Copy this to sleep.sh in the linux folder on the Kindle's
 # drive, set URL, and pick "Your script" in Settings, under Sleep screen.
 #
-# Inkwell runs it with "sleep" as the Kindle goes to sleep, and with "wake"
-# each time it wakes to update, as often as Settings says. It draws with
-# show-picture. After "sleep" it exits 0 once something is on the screen,
-# otherwise the night sky shows. sleep-slideshow.sh.example is another.
+# Inkwell runs it as root with "sleep" as the Kindle goes to sleep, and
+# (on Paperwhite 4, once "Update while asleep" is enabled in Settings) with
+# "wake" each time it wakes to update. It draws with show-picture. After
+# "sleep" it exits 0 once something is on the screen, otherwise the night
+# sky shows. sleep-slideshow.sh.example is another.
 
 URL="http://192.168.1.10:5000/kindle.png"
 PIC=/mnt/us/linux/sleep.png # the last picture

@@ -219,7 +219,7 @@ static void sleep_current(char *cmd, int n, int *minutes) {
     if (sleep_hook_load(&h)) { snprintf(cmd, n, "%s", h.cmd); *minutes = h.minutes; return; }
     char m[16];
     cmd[0] = 0;
-    *minutes = conf_get(SLEEP_CONF, "refresh_minutes", m, sizeof m) ? atoi(m) : 30;
+    *minutes = conf_get(SLEEP_CONF, "refresh_minutes", m, sizeof m) ? atoi(m) : 0;
 }
 
 /* 1 when choice i is the sleep screen now (cur from sleep_current). */
@@ -241,7 +241,7 @@ static void sleep_draw(void) {
         pill(screens[i].r, screens[i].label, screen_is(i, cur));
     }
     for (int i = 0; i < 5; i++) refresh_btns[i] = (rect){0, 0, 0, 0};
-    if (!cur[0]) { flip(); return; }
+    if (!cur[0] || !board_pw4()) { flip(); return; }
     y += 50;
     text(&f_serif_bold, 52, MARGIN, y, "Update while asleep", BLACK);
     text(&f_ui, 30, MARGIN, y + 80, "The Kindle wakes this often to update it.", 0x40);
@@ -294,9 +294,6 @@ static void sleep_page(void) {
                 done = "Copy linux/sleep.sh.example on the Kindle's drive to linux/sleep.sh first";
                 continue;
             }
-            /* The first sleep.conf takes over from dashboard.conf, with
-             * how often it updated. */
-            if (access(SLEEP_CONF, F_OK)) bad |= conf_set(SLEEP_CONF, "refresh_minutes", minutes ? "30" : "0");
             bad |= conf_set(SLEEP_CONF, "sleep_screen", screens[i].value);
             if (!bad) done = sleep_try(screens[i].value);
         }
@@ -304,6 +301,10 @@ static void sleep_page(void) {
             if (!hit(refresh_btns[i], e.x, e.y)) continue;
             char v[8];
             snprintf(v, sizeof v, "%d", refresh_choices[i]);
+            if (access(SLEEP_CONF, F_OK) && cur[0]) {
+                for (int j = 0; j < nscreens; j++)
+                    if (screen_is(j, cur)) { bad |= conf_set(SLEEP_CONF, "sleep_screen", screens[j].value); break; }
+            }
             bad |= conf_set(SLEEP_CONF, "refresh_minutes", v);
         }
         if (bad) done = "Couldn't save the setting";
