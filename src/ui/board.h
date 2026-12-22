@@ -25,14 +25,15 @@ static int board_pw4(void) {
     }
     return board_is_pw4;
 }
-/* Only the PW4 release enables the new display policy. The marker belongs
+/* The PW4 edition enables features validated on that board. The marker belongs
  * to the image, so selecting a release never changes user configuration. */
 static int pw4_release = -1;
-static int advanced_display(void) {
+static int pw4_edition(void) {
     if (!board_pw4()) return 0;
     if (pw4_release < 0) pw4_release = access("/etc/own/pw4-release", F_OK) == 0;
     return pw4_release;
 }
+static int advanced_display(void) { return pw4_edition(); }
 
 static const char *board_name(void) { return board_pw4() ? "Kindle Paperwhite 4" : "Kindle Paperwhite 3"; }
 static const char *board_cpu(void) { return board_pw4() ? "i.MX6 SoloLite Lite" : "i.MX6 SoloLite"; }

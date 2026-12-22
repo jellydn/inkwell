@@ -133,6 +133,15 @@ int main(int argc, char **argv) {
     fclose(f);
     check(draw_image(png) == 0 && all(0, 8, 8, 8, WHITE) && all(8, 8, 8, 8, BLACK), "a PGM is drawn");
 
+    /* Downsampling a large white picture into a single pixel must not
+     * overflow the sum of its greys and alpha values. */
+    put(png, "P5\n1024 128\n255\n");
+    f = fopen(png, "ab");
+    if (!f) return 2;
+    for (int i = 0; i < 1024 * 128; i++) fputc(255, f);
+    fclose(f);
+    check(picture_draw(png, 0, 0, 1, 1) == 0 && at(0, 0) == WHITE, "large downsample keeps white");
+
     put(png, "<html>not a picture</html>");
     check(draw_image(png) == -1, "a file that is no picture is refused");
     check(show_main(2, (char *[]){"show-picture", png, 0}) == 1, "and show-picture says so");

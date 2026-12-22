@@ -241,7 +241,7 @@ static void sleep_draw(void) {
         pill(screens[i].r, screens[i].label, screen_is(i, cur));
     }
     for (int i = 0; i < 5; i++) refresh_btns[i] = (rect){0, 0, 0, 0};
-    if (!cur[0] || !board_pw4()) { flip(); return; }
+    if (!cur[0] || !pw4_edition()) { flip(); return; }
     y += 50;
     text(&f_serif_bold, 52, MARGIN, y, "Update while asleep", BLACK);
     text(&f_ui, 30, MARGIN, y + 80, "The Kindle wakes this often to update it.", 0x40);

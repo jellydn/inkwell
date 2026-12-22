@@ -43,12 +43,12 @@ static int picture_draw(const char *path, int bx, int by, int bw, int bh) {
         for (int x = 0; x < dw; x++) {
             int sx0 = (int)((long long)x * w / dw), sx1 = (int)((long long)(x + 1) * w / dw);
             if (sx1 <= sx0) sx1 = sx0 + 1;
-            unsigned sum = 0;
+            unsigned long long sum = 0;
             for (int sy = sy0; sy < sy1; sy++) {
                 const unsigned char *p = px + 2 * ((size_t)sy * w + sx0);
                 for (int sx = sx0; sx < sx1; sx++, p += 2) sum += p[0] * p[1] + 255u * (255 - p[1]);
             }
-            row[x] = shade(ox + x, oy + y, (int)(sum / (255u * (unsigned)((sy1 - sy0) * (sx1 - sx0)))));
+            row[x] = shade(ox + x, oy + y, (int)(sum / (255ull * (unsigned)((sy1 - sy0) * (sx1 - sx0)))));
         }
     }
     stbi_image_free(px);

@@ -232,8 +232,16 @@ static void sleep_screen(const char *dir) {
     check(!strcmp(ran, "sleep\n") && !night_drawn() && !alarm_seen[0][0] && suspend_logged(log),
           "PW3: draws sleep screen and suspends once without arming an RTC alarm");
 
-    /* PW4: scheduled wake is active. */
+    /* PW4 common edition retains the ordinary suspend path. */
     board_is_pw4 = 1;
+    pw4_release = 0;
+    check(sleep_hook_load(&h) && sleep_hook_interval(&h) == 0, "PW4 common: periodic wake is disabled");
+    /* PW4 edition: scheduled wake is active. */
+    pw4_release = 1;
+    check(sleep_hook_interval(&h) == 1800, "PW4 edition: periodic wake is enabled");
+    unlink(capacity);
+    check(sleep_hook_interval(&h) == 0, "unknown battery: no periodic wake");
+    put(capacity, "57\n");
     put(wlan_ran_path, "");
 
     /* Going to sleep: it draws, so the night sky doesn't. */

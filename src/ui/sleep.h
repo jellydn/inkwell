@@ -220,13 +220,13 @@ static int sleep_hook_load(sleep_hook *h) {
 }
 
 /* Seconds until the next wake, or 0 to sleep until the power button:
- * PW4 only (until PW3 RTC wake is tested), refresh_minutes > 0, and enough
+ * PW4 edition only, refresh_minutes > 0, and enough
  * battery. */
 static long sleep_hook_interval(const sleep_hook *h) {
     char cap[8];
-    if (!board_pw4() || !h->minutes) return 0;
+    if (!pw4_edition() || !h->minutes) return 0;
     board_read(BATTERY_CAPACITY, cap, sizeof cap);
-    if (cap[0] && atoi(cap) < SLEEP_LOW_BATTERY) return 0;
+    if (!cap[0] || atoi(cap) < SLEEP_LOW_BATTERY) return 0;
     return h->minutes * 60L;
 }
 
@@ -237,7 +237,9 @@ static int rtc_alarm_free(const char *path) {
     if (!f) return 0;
     char b[64];
     size_t k = fread(b, 1, sizeof b - 1, f);
+    int failed = ferror(f);
     fclose(f);
+    if (failed) return 0;
     b[k] = 0;
     char *p = b;
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
@@ -351,7 +353,7 @@ static int sleep_hook_run(const sleep_hook *h, const char *event, long timeout_m
         int st;
         pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-        if (r < 0) return -1;
+        if (r < 0) { if (errno == EINTR) continue; return -1; }
         int pressed = wait_for_power(100);
         if (pressed || mono_ms() >= deadline) {
             kill(-pid, SIGKILL);
@@ -415,12 +417,14 @@ static void sleep_panel(void) {
             unsigned armed = secs > 0 ? rtc_alarm_set(secs) : 0;
             if (secs > 0 && !armed) fprintf(stderr, "sleep: no clock took a wake alarm, the sleep screen stays as it is\n");
             long t0 = BOOT_SECS();
+            if (t0 < 0 && armed) { rtc_alarm_clear(armed); armed = 0; }
             /* Always a pair: a refused suspend logs both in the same second. */
             battery_note("Suspend");
             ok = (f = fopen(POWER_STATE, "w")) != 0;
             if (ok) { ok = fputs("mem\n", f) >= 0; ok = (fclose(f) == 0) && ok; }
             battery_note("Resume");
-            long slept = BOOT_SECS() - t0;
+            long t1 = BOOT_SECS();
+            long slept = t0 < 0 || t1 < t0 ? -1 : t1 - t0;
             if (armed) rtc_alarm_clear(armed);
             /* The alarm woke us if its time has come and the power button,
              * whose press arrives a moment after the wake, wasn't pressed. */
