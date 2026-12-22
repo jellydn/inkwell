@@ -84,7 +84,10 @@ up() {
     [ -f $U/wifi.off ] && wpa_cli -p /run/wpa_supplicant -i wlan0 disconnect >/dev/null
     if ! running "$DHCP_PID" udhcpc; then
         rm -f "$DHCP_PID"
-        udhcpc -i wlan0 -b -S -p "$DHCP_PID" || return 1
+        # Retry DHCP every second while wpa_supplicant associates instead of
+        # waiting BusyBox udhcpc's 5s default (-T 5) after the first discover
+        # fires before the link is up.
+        udhcpc -i wlan0 -b -S -t 8 -T 1 -p "$DHCP_PID" || return 1
     fi
     echo "wlan up"
 }
