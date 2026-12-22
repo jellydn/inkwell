@@ -1,0 +1,6 @@
+# The sleep screens Settings offers, one "Label|sleep_screen" per line: a
+# program in /usr/local/bin by name, or a program or script by its full path
+# (see src/ui/sleep.h). night is the built-in night sky.
+Night sky|night
+Dashboard|dashboard
+Your script|/mnt/us/linux/sleep.sh

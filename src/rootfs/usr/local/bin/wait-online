@@ -1,0 +1,13 @@
+#!/bin/sh
+# wait-online: waits until Wi-Fi has an address, which after a wake takes a
+# few seconds. For sleep screen scripts (see linux/sleep.sh.example).
+# Usage: wait-online [seconds]   exits 0 once online, 1 if it isn't within
+#                                the seconds (45 when left out, 0 checks once)
+T=$(printf '\t')
+n=$(( ${1:-45} * 2 ))
+while :; do
+    grep -q "^[^$T]*${T}00000000$T" /proc/net/route 2>/dev/null && exit 0
+    [ "$n" -gt 0 ] || exit 1
+    n=$((n - 1))
+    sleep 0.5
+done

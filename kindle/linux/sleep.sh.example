@@ -1,0 +1,35 @@
+#!/bin/sh
+# A sleep screen: a picture from a web address, such as a dashboard that a
+# server on your network renders to an image (PNG or JPEG; 1072x1448 fills
+# the screen). Copy this to sleep.sh in the linux folder on the Kindle's
+# drive, set URL, and pick "Your script" in Settings, under Sleep screen.
+#
+# Inkwell runs it as root with "sleep" as the Kindle goes to sleep, and
+# (on Paperwhite 4, once "Update while asleep" is enabled in Settings) with
+# "wake" each time it wakes to update. It draws with show-picture. After
+# "sleep" it exits 0 once something is on the screen, otherwise the night
+# sky shows. sleep-slideshow.sh.example is another.
+
+URL="http://192.168.1.10:5000/kindle.png"
+PIC=/mnt/us/linux/sleep.png # the last picture
+
+# Fetches the picture, waiting up to $1 seconds for Wi-Fi. 0 when it is a
+# new one.
+fetch() {
+    wait-online "$1" || return 1
+    curl -sfL --connect-timeout 10 --max-time 30 -o "$PIC.new" "$URL" || { rm -f "$PIC.new"; return 1; }
+    if cmp -s "$PIC.new" "$PIC"; then rm -f "$PIC.new"; return 1; fi
+    mv "$PIC.new" "$PIC"
+}
+
+case "$1" in
+sleep)
+    # The last picture at once, then a new one if Wi-Fi is there already.
+    [ -f "$PIC" ] && show-picture "$PIC"
+    fetch 0 && show-picture "$PIC"
+    [ -f "$PIC" ]
+    ;;
+wake)
+    fetch 45 && show-picture "$PIC"
+    ;;
+esac

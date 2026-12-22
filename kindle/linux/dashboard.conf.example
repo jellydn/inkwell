@@ -26,5 +26,5 @@ units = metric
 # How often everything is fetched again while the Kindle is awake, in minutes.
 refresh_minutes = 15
 
-# yes shows the Dashboard instead of the night sky while the Kindle sleeps.
-sleep_screen = no
+# To show the Dashboard while the Kindle sleeps, and to update it while
+# asleep, pick it in Settings, under Sleep screen.

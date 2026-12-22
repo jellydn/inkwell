@@ -9,8 +9,11 @@
  * linux/dashboard.conf on the Kindle's drive.
  * The rotate button in the top bar turns the page for a Kindle on a stand.
  * Usage: dashboard           the app
- *        dashboard --sleep   draw the sleep screen version into the page and
- *                            exit 0, or exit 3 if it isn't turned on (sleep.h) */
+ *        dashboard sleep     as the sleep screen (sleep.h): draw the page as
+ *                            last fetched, or exit 3 if it isn't set up
+ *                            (--sleep is kept as an alias for custom scripts)
+ *        dashboard wake      after a wake alarm: wait for Wi-Fi, fetch, and
+ *                            draw the page again if it changed */
 #include "ui.h"
 #include <signal.h>
 #include <sys/wait.h>
@@ -26,9 +29,7 @@
 
 /* ---- settings and the cache ----------------------------------------------------- */
 
-static int has_conf, refresh_min = 15, sleep_screen, has_ics, has_weather, has_server;
-
-static int yes(const char *v) { return !strcasecmp(v, "yes") || !strcasecmp(v, "on") || !strcasecmp(v, "true") || !strcmp(v, "1"); }
+static int has_conf, refresh_min = 15, has_ics, has_weather, has_server;
 
 static void load_conf(void) {
     FILE *f = fopen(CONF, "r");
@@ -48,7 +49,6 @@ static void load_conf(void) {
         v[strcspn(v, "\r\n")] = 0;
         for (char *e = v + strlen(v); e > v && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
         if (!strcasecmp(k, "refresh_minutes")) { refresh_min = atoi(v); if (refresh_min < 1) refresh_min = 1; if (refresh_min > 1440) refresh_min = 1440; }
-        else if (!strcasecmp(k, "sleep_screen")) sleep_screen = yes(v);
         else if (!strcasecmp(k, "ics") && *v) has_ics = 1;
         else if (!strcasecmp(k, "latitude") && *v) has_weather = 1;
         else if (!strcasecmp(k, "server") && *v) has_server = 1;
@@ -134,6 +134,82 @@ static void start_fetch(void) {
         _exit(127);
     }
     if (fetch_pid < 0) fetch_pid = 0;
+}
+
+/* The cache, without its "updated" line (which changes with every fetch)
+ * unless whole: a malloc'd string, or 0 without a cache. */
+static char *cache_content(int whole) {
+    FILE *f = fopen(CACHE, "r");
+    if (!f) return 0;
+    size_t n = 0, cap = 4096;
+    char *buf = malloc(cap), line[1200];
+    while (buf && fgets(line, sizeof line, f)) {
+        if (!whole && !strncmp(line, "updated\t", 8)) continue;
+        size_t l = strlen(line);
+        if (n + l + 1 > cap) {
+            char *more = realloc(buf, cap = 2 * (n + l + 1));
+            if (!more) { free(buf); buf = 0; break; }
+            buf = more;
+        }
+        memcpy(buf + n, line, l);
+        n += l;
+    }
+    if (buf) buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+
+static int count_errors(const char *c) {
+    int n = 0;
+    for (const char *p = c; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : "")
+        n += !strncmp(p, "error\t", 6);
+    return n;
+}
+
+/* 1 once there is a default route, which is when Wi-Fi has an address,
+ * within timeout_ms. */
+static int net_up(long timeout_ms) {
+    long deadline = mono_ms() + timeout_ms;
+    for (;;) {
+        FILE *f = fopen("/proc/net/route", "r");
+        char line[256], ifc[32];
+        unsigned long dest;
+        int found = 0;
+        while (f && fgets(line, sizeof line, f))
+            if (sscanf(line, "%31s %lx", ifc, &dest) == 2 && dest == 0) found = 1;
+        if (f) fclose(f);
+        if (found) return 1;
+        if (mono_ms() >= deadline) return 0;
+        usleep(500000);
+    }
+}
+
+/* One fetch while asleep, waited for: 0 when what the page shows changed,
+ * 4 when it didn't, 1 when it failed. A fetch with more errors than the
+ * last, such as Wi-Fi not quite back after a wake, keeps the last page
+ * rather than one with gaps. */
+static int fetch_for_sleep(void) {
+    if (!net_up(45000)) return 1;
+    char *whole = cache_content(1), *before = cache_content(0);
+    int st = 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl(FETCH, "dashboard-fetch", (char *)0);
+        _exit(127);
+    }
+    int ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    char *after = ok ? cache_content(0) : 0;
+    int r = !ok || !after ? 1 : before && !strcmp(before, after) ? 4 : 0;
+    if (r == 0 && whole && count_errors(after) > count_errors(before)) {
+        FILE *f = save_begin(CACHE);
+        if (f) fputs(whole, f);
+        save_end(f, CACHE, 0);
+        r = 1;
+    }
+    free(whole);
+    free(before);
+    free(after);
+    return r;
 }
 
 /* 1 when a fetch that was running has just finished. */
@@ -587,15 +663,21 @@ static void show_page(int flash) {
 /* ---- the app -------------------------------------------------------------------- */
 
 int main(int argc, char **argv) {
-    if (fb_open() || fonts_load()) return 1;
     load_conf();
+    int asleep = argc > 1 && (!strcmp(argv[1], "sleep") || !strcmp(argv[1], "--sleep"));
+    int woken = argc > 1 && !strcmp(argv[1], "wake");
+    if ((asleep || woken) && !has_conf) return 3;
+    if (woken && fetch_for_sleep() != 0) return 0; /* nothing new to draw */
+    if (fb_open() || fonts_load()) return 1;
     load_rotation();
     if (screen_init()) return 1;
-    if (argc > 1 && !strcmp(argv[1], "--sleep")) {
-        /* Drawn by whichever app is going to sleep, which then refreshes. */
-        if (!has_conf || !sleep_screen || load_cache()) return 3;
+    if (asleep || woken) {
+        /* The sleep screen (sleep.h), drawn by whichever app is going to
+         * sleep, onto the panel. */
+        if (load_cache()) return 3;
         draw_begin(); draw_dash(1); draw_end();
         copy_out((rect){0, 0, rot ? PH_ : PW_, rot ? PW_ : PH_});
+        refresh_all();
         return 0;
     }
     idle_hook = 0; /* the point of this page is to stay up */

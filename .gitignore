@@ -12,6 +12,8 @@ kindle/linux/*
 !kindle/linux/dashboard.conf.example
 !kindle/linux/library.conf.example
 !kindle/linux/display.conf.example
+!kindle/linux/sleep.sh.example
+!kindle/linux/sleep-slideshow.sh.example
 kindle/kapps/
 kindle/documents/Minecraft.sh
 kindle/documents/TriKing.sh
