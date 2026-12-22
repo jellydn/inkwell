@@ -8,7 +8,7 @@ mkdir -p out
 # corrupting it (musl supports this in static builds).
 HARDEN="-fstack-protector-strong"
 UI="-Ithird_party/stb -Wno-unused-function -s $HARDEN"
-for p in home lock splash wifi settings update notes sketch browser term chess arxiv sshapp dashboard library show-picture; do tools/kcc $UI -o out/$p src/ui/$p.c; done
+for p in home lock splash wifi settings update notes sketch browser term chess arxiv sshapp dashboard touchpad library show-picture; do tools/kcc $UI -o out/$p src/ui/$p.c; done
 # Books inflates compressed dictionaries with zlib's puff
 tools/kcc $UI -Ithird_party/puff -o out/books src/ui/books.c third_party/puff/puff.c
 tools/kcc -s -o out/tap src/test/tap.c

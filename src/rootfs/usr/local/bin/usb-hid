@@ -1,0 +1,53 @@
+#!/bin/sh
+# usb-hid: lends the USB port to the Touchpad app. The kernel has no HID
+# gadget driver, so the app speaks HID itself through FunctionFS, and this
+# helper swaps USB networking (g_ether) for that gadget and back. Only the
+# PW4's kernel (4.1) has configfs gadgets.
+#   prepare  unload g_ether, make the gadget, mount FunctionFS on $FFS
+#   bind     attach the gadget to the port, once the app wrote its descriptors
+#   stop     remove the gadget and bring USB networking back as own-init does
+# Usage: usb-hid prepare | bind | stop
+G=/sys/kernel/config/usb_gadget/inkwell-hid
+FFS=/dev/ffs-hid
+UDC=ci_hdrc.0
+# The gadget modules live in the stock root, as they do for own-init.
+stock_modprobe() { chroot /proc/1/root modprobe "$@"; }
+
+prepare() {
+    [ -e /sys/class/udc/$UDC ] || { echo "no $UDC" >&2; exit 1; }
+    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || exit 1
+    stock_modprobe usb_f_fs || exit 1
+    lsmod | grep -q '^g_ether ' && { rmmod g_ether || exit 1; }
+    mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ffs.hid || exit 1
+    echo 0x1d6b > $G/idVendor # Linux Foundation, multifunction composite gadget
+    echo 0x0104 > $G/idProduct
+    echo Inkwell > $G/strings/0x409/manufacturer
+    echo "Inkwell Touchpad" > $G/strings/0x409/product
+    echo HID > $G/configs/c.1/strings/0x409/configuration
+    echo 100 > $G/configs/c.1/MaxPower
+    [ -e $G/configs/c.1/ffs.hid ] || ln -s $G/functions/ffs.hid $G/configs/c.1/
+    mkdir -p $FFS
+    mountpoint -q $FFS || mount -t functionfs hid $FFS
+}
+
+stop() {
+    [ -e $G/UDC ] && echo "" > $G/UDC 2>/dev/null
+    mountpoint -q $FFS && umount $FFS
+    if [ -d $G ]; then
+        rm -f $G/configs/c.1/ffs.hid
+        rmdir $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/ffs.hid $G/strings/0x409 $G
+    fi
+    lsmod | grep -q '^g_ether ' && return 0
+    stock_modprobe g_ether || return 1
+    ifconfig usb0 192.168.15.244 netmask 255.255.255.0 up
+    killall udhcpd 2>/dev/null
+    touch /run/udhcpd.leases
+    udhcpd /etc/own/udhcpd.conf
+}
+
+case "$1" in
+prepare) prepare ;;
+bind) echo $UDC > $G/UDC ;;
+stop) stop ;;
+*) echo "usage: usb-hid prepare|bind|stop" >&2; exit 2 ;;
+esac
