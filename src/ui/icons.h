@@ -210,6 +210,15 @@ static void icon_key(float cx, float cy, float s) {
     line(x1 - s * 0.13f, cy, x1 - s * 0.13f, cy + s * 0.1f, t, BLACK);
 }
 
+/* A laptop touchpad: the pad with a fingertip on it, and two buttons below. */
+static void icon_touchpad(float cx, float cy, float s) {
+    float t = s * 0.06f, w = s * 0.7f, h = s * 0.62f, x = cx - w / 2, y = cy - h / 2, by = y + h * 0.7f;
+    rrect_line(x, y, w, h, s * 0.08f, t, BLACK);
+    line(x, by, x + w, by, t, BLACK);
+    line(cx, by, cx, y + h, t, BLACK);
+    disc(cx + w * 0.12f, y + h * 0.34f, s * 0.07f, BLACK);
+}
+
 /* The black knight from the chess font. */
 static void icon_knight(float cx, float cy, float s) { glyph_center(&f_chess, (int)(s * 1.1f), 0x265E, cx, cy, BLACK); }
 
@@ -281,6 +290,7 @@ static void icon(const char *name, float cx, float cy, float s) {
     else if (!strcmp(name, "key")) icon_key(cx, cy, s);
     else if (!strcmp(name, "calendar")) icon_calendar(cx, cy, s);
     else if (!strcmp(name, "shelf")) icon_shelf(cx, cy, s);
+    else if (!strcmp(name, "touchpad")) icon_touchpad(cx, cy, s);
     else icon_drop(cx, cy, s);
 }
 

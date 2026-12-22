@@ -1,4 +1,4 @@
-# Label|icon|command. Icons: quill book skull globe page pencil wifi cube crown gear drop terminal knight paper key calendar shelf
+# Label|icon|command. Icons: quill book skull globe page pencil wifi cube crown gear drop terminal knight paper key calendar shelf touchpad
 Quill|quill|/usr/local/bin/quill
 Minecraft|cube|/usr/local/games/rd-kindle
 TriKing|crown|/usr/local/games/triking
@@ -14,5 +14,5 @@ Terminal|terminal|/usr/local/bin/term
 Chess|knight|/usr/local/bin/chess
 Wi-Fi|wifi|/usr/local/bin/wifi
 SSH|key|/usr/local/bin/sshapp
-Touchpad|terminal|/usr/local/bin/touchpad
+Touchpad|touchpad|/usr/local/bin/touchpad
 Settings|gear|/usr/local/bin/settings
