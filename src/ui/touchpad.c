@@ -1,12 +1,13 @@
 /* touchpad: the Kindle as a USB touchpad for the computer it is plugged
- * into. Drag on the pad to move the pointer, tap it to click, drag in the
- * strip on the right to scroll, and use the two buttons below for left and
- * right clicks. Keys in the header opens a page of macro keys: Esc, Tab,
- * Enter, the arrows, and copy, paste and undo with Cmd on a Mac or Ctrl on
- * a PC. The kernel has no HID gadget driver, so this app speaks HID
- * through FunctionFS: it writes the descriptors to ep0, a child process
- * answers the computer's control requests on ep0, and reports go out on
- * ep1. The usb-hid helper swaps USB networking for this gadget and back. */
+ * into. Drag on the pad to move the pointer, tap it to click, drag two
+ * fingers on it or one in the strip on the right to scroll, and use the
+ * two buttons below for left and right clicks. Keys in the header opens
+ * a page of macro keys: Esc, Tab, Enter, the arrows, and copy, paste and
+ * undo with Cmd on a Mac or Ctrl on a PC. The kernel has no HID gadget
+ * driver, so this app speaks HID through FunctionFS: it writes the
+ * descriptors to ep0, a child process answers the computer's control
+ * requests on ep0, and reports go out on ep1. The usb-hid helper swaps
+ * USB networking for this gadget and back. */
 #include "ui.h"
 #include <endian.h>
 #include <linux/usb/ch9.h>
@@ -265,7 +266,7 @@ static void layout(void) {
 static const char *status_text(void) {
     if (link_state == LINK_ASLEEP) return "The computer is asleep.";
     if (link_state != LINK_ON) return "Plug the USB cable into a computer.";
-    return page == PAGE_KEYS ? "Connected. Tap a key to send it." : "Connected. Drag to move, tap to click.";
+    return page == PAGE_KEYS ? "Connected. Tap a key to send it." : "Connected. Drag to move, two fingers to scroll.";
 }
 
 static void draw_status(void) {
@@ -317,6 +318,96 @@ static void message_page(const char *msg) {
     flip();
 }
 
+/* ---- fingers on the pad ---------------------------------------------------- */
+
+/* eink.h follows one finger, so the pad reads the touch panel a second
+ * time (every reader of an event node gets every event) and follows each
+ * finger in its multitouch slot. One finger moves the pointer and two
+ * scroll. */
+#define SLOTS 10
+static int mt_fd = -1, mt_slot, mt_id[SLOTS], mt_x[SLOTS], mt_y[SLOTS];
+
+static void mt_open(void) {
+    char link[32], path[64];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", touchfd);
+    ssize_t n = touchfd >= 0 ? readlink(link, path, sizeof path - 1) : -1;
+    if (n <= 0) return;
+    path[n] = 0;
+    mt_fd = open(path, O_RDONLY | O_NONBLOCK);
+    for (int i = 0; i < SLOTS; i++) mt_id[i] = -1;
+}
+
+/* Reads what the panel sent since the last call; returns the fingers down. */
+static int mt_read(void) {
+    struct input_event ev[64];
+    long n;
+    while (mt_fd >= 0 && (n = read(mt_fd, ev, sizeof ev)) > 0)
+        for (int i = 0; i < n / (long)sizeof *ev; i++) {
+            /* The kernel dropped events: forget the fingers rather than
+             * keep one down that already lifted. */
+            if (ev[i].type == EV_SYN && ev[i].code == SYN_DROPPED)
+                for (int s = 0; s < SLOTS; s++) mt_id[s] = -1;
+            if (ev[i].type != EV_ABS) continue;
+            int v = ev[i].value;
+            if (ev[i].code == ABS_MT_SLOT) mt_slot = v >= 0 && v < SLOTS ? v : 0;
+            else if (ev[i].code == ABS_MT_TRACKING_ID) mt_id[mt_slot] = v;
+            else if (ev[i].code == ABS_MT_POSITION_X) mt_x[mt_slot] = (v - tx0) * (panel_w() - 1) / (tx1 - tx0 ? tx1 - tx0 : 1);
+            else if (ev[i].code == ABS_MT_POSITION_Y) mt_y[mt_slot] = (v - ty0) * (panel_h() - 1) / (ty1 - ty0 ? ty1 - ty0 : 1);
+        }
+    int down = 0;
+    for (int i = 0; i < SLOTS; i++) down += mt_id[i] >= 0;
+    return down;
+}
+
+/* A touch on the pad, from the first finger down to the last one up. */
+static struct { int active, fingers, two, travelled, slot, x, y, scroll_rest; } touch;
+
+static void pad_begin(void) {
+    mt_read();
+    touch.active = 1;
+    touch.fingers = touch.two = touch.travelled = touch.scroll_rest = 0;
+    touch.slot = -1;
+}
+
+/* Called on every pass of the main loop, so the second reader never fills
+ * up, even while no touch is on the pad. */
+static void pad_follow(void) {
+    int n = mt_read();
+    if (!touch.active) return;
+    if (n == 0) { touch.active = 0; return; }
+    if (n >= 2) {
+        /* Scroll by the fingers' average height, one notch for every 40
+         * points, the same way as the strip. */
+        int y = 0;
+        for (int i = 0; i < SLOTS; i++) if (mt_id[i] >= 0) y += mt_y[i];
+        y /= n;
+        if (n == touch.fingers && touch.two) {
+            touch.scroll_rest += y - touch.y;
+            int notches = touch.scroll_rest / 40;
+            touch.scroll_rest -= notches * 40;
+            if (notches) mouse(0, 0, -notches);
+        } else {
+            touch.scroll_rest = 0;
+        }
+        touch.two = 1;
+        touch.y = y;
+    } else if (!touch.two) {
+        /* One finger moves the pointer. After a scroll, the finger that is
+         * left does nothing until it lifts too. */
+        int s = 0;
+        while (s < SLOTS - 1 && mt_id[s] < 0) s++;
+        if (s == touch.slot) {
+            int dx = mt_x[s] - touch.x, dy = mt_y[s] - touch.y;
+            touch.travelled += abs(dx) + abs(dy);
+            mouse(dx * 3 / 2, dy * 3 / 2, 0);
+        }
+        touch.slot = s;
+        touch.x = mt_x[s];
+        touch.y = mt_y[s];
+    }
+    touch.fingers = n;
+}
+
 /* No touch for a long time: give the port back and go home, which sleeps. */
 static void idle_exit(void) { exit(0); }
 
@@ -339,18 +430,22 @@ int main(void) {
     link_poll();
     draw_page();
 
-    /* Where the finger was at the last report, and whether it travelled
-     * far enough that lifting it is not a tap. held is the macro key down. */
-    int lx = 0, ly = 0, travelled = 0, in_pad = 0, in_strip = 0, scroll_rest = 0, held = -1;
+    mt_open();
+
+    /* Where the finger in the strip was at the last report. held is the
+     * macro key down. The pad follows its fingers in pad_follow. */
+    int ly = 0, in_pad = 0, in_strip = 0, scroll_rest = 0, held = -1;
     for (;;) {
         event e = input_wait(500);
+        pad_follow();
         if (link_poll()) { draw_status(); refresh(0, STATUS_Y - 6, W, PAD_Y - STATUS_Y - 6, WF_GC16, 0, 0); }
         if (e.type == EV_NONE) continue;
         if (e.type == EV_POWER) return 0;
         if (e.type == EV_DOWN) {
-            lx = e.x; ly = e.y; travelled = 0; scroll_rest = 0;
+            ly = e.y; scroll_rest = 0;
             in_pad = page == PAGE_PAD && hit(pad, e.x, e.y);
             in_strip = page == PAGE_PAD && hit(strip, e.x, e.y);
+            if (in_pad) pad_begin();
             if (hit(back_btn, e.x, e.y)) press_on(back_btn);
             else if (hit(switch_btn, e.x, e.y)) press_on(switch_btn);
             else if (page == PAGE_PAD && hit(left_btn, e.x, e.y)) press_on(left_btn);
@@ -365,22 +460,21 @@ int main(void) {
             continue;
         }
         if (e.type == EV_MOVE) {
-            int dx = e.x - lx, dy = e.y - ly;
-            travelled += abs(dx) + abs(dy);
-            if (in_pad) mouse(dx * 3 / 2, dy * 3 / 2, 0);
-            else if (in_strip) {
+            if (in_strip) {
                 /* One wheel notch for every 40 points, finger up scrolls up. */
-                scroll_rest += dy;
+                scroll_rest += e.y - ly;
                 int notches = scroll_rest / 40;
                 scroll_rest -= notches * 40;
                 if (notches) mouse(0, 0, -notches);
             }
-            lx = e.x; ly = e.y;
+            ly = e.y;
             continue;
         }
         if (e.type != EV_TAP) continue;
         if (held >= 0) { key_report(0, 0); held = -1; press_off(); continue; }
-        if (in_pad) { if (travelled < 20) click(1); continue; }
+        /* eink.h reports the tap when the first finger lifts, so a scroll
+         * ends without a click. */
+        if (in_pad) { if (!touch.two && touch.travelled < 20) click(1); continue; }
         if (in_strip) continue;
         if (hit(back_btn, e.x, e.y)) { press_forget(); return 0; }
         if (hit(switch_btn, e.x, e.y)) {
