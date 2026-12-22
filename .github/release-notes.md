@@ -1,5 +1,7 @@
 The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of free space on the Kindle. Check the model listed in the release title before installing.
 
+**Sleep screen updates.** Settings can choose the night sky, Dashboard, or an owner-supplied script that draws images. The PW4 edition also adds optional RTC-based refresh while suspended, off by default. Wi-Fi shutdown and startup polls more frequently on PW4 while retaining the existing timeouts. These features are available in beta; hardware validation of the final image is pending.
+
 **Install for the first time**
 
 1. Unzip the file and copy both folders to the top of the Kindle's drive. Let your computer merge `documents`.
