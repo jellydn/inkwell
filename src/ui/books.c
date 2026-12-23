@@ -901,10 +901,14 @@ static void setting_text(const setting *s, char *out, int n) {
 }
 
 /* One row per setting, with < and > to step through its choices, then a
- * note and, when action is set, a button under the rows. Returns 1 when
- * the button is tapped, 0 on Back. */
-static int edit_settings(const char *title, setting *rows, int nr, const char *note, const char *action) {
-    rect less[MAX_ROWS], more[MAX_ROWS], act = {MARGIN, LIST_Y + nr * ROW_H + (note ? 110 : 40), W - 2 * MARGIN, 100};
+ * note and up to two buttons side by side under the rows. Returns the
+ * button tapped, from 1, or 0 on Back. */
+static int edit_settings(const char *title, setting *rows, int nr, const char *note, const char *const *actions, int nact) {
+    rect less[MAX_ROWS], more[MAX_ROWS], act[2];
+    for (int i = 0; i < nact; i++) {
+        int w = (W - 2 * MARGIN - (nact - 1) * 30) / nact;
+        act[i] = (rect){MARGIN + i * (w + 30), LIST_Y + nr * ROW_H + (note ? 110 : 40), w, 100};
+    }
     for (int i = 0; i < nr; i++) {
         int y = LIST_Y + i * ROW_H;
         less[i] = (rect){W - MARGIN - 230, y + 12, 100, 90};
@@ -925,7 +929,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
             fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
         }
         if (note) text(&f_ui, 28, MARGIN, LIST_Y + nr * ROW_H + 30, note, 0x50);
-        if (action) pill(act, action, 0);
+        for (int i = 0; i < nact; i++) pill(act[i], actions[i], 0);
         if (dirty_row < 0) flip();
         else refresh(0, LIST_Y + dirty_row * ROW_H, W, ROW_H, WF_GC16, 0, 0);
         dirty_row = -1;
@@ -934,7 +938,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
             if (e.type == EV_POWER) { sleep_now(); continue; }
             if (e.type == EV_DOWN) {
                 if (hit(back_btn, e.x, e.y)) press_on(back_btn);
-                if (action && hit(act, e.x, e.y)) press_on(act);
+                for (int i = 0; i < nact; i++) if (hit(act[i], e.x, e.y)) press_on(act[i]);
                 for (int i = 0; i < nr; i++) {
                     if (hit(less[i], e.x, e.y)) press_on(less[i]);
                     if (hit(more[i], e.x, e.y)) press_on(more[i]);
@@ -944,7 +948,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
             if (e.type != EV_TAP) continue;
             press_forget();
             if (hit(back_btn, e.x, e.y)) return 0;
-            if (action && hit(act, e.x, e.y)) return 1;
+            for (int i = 0; i < nact; i++) if (hit(act[i], e.x, e.y)) return i + 1;
             for (int i = 0; i < nr; i++) {
                 int step = hit(less[i], e.x, e.y) ? -1 : hit(more[i], e.x, e.y) ? 1 : 0, v = *rows[i].value + step;
                 if (step && v >= 0 && v < rows[i].count) { *rows[i].value = v; dirty_row = i; }
@@ -972,7 +976,7 @@ static void text_settings(void) {
         rows[nr++] = (setting){"Page flash", &style.flash, COUNT(FLASHES)};
         rows[nr++] = (setting){"Orientation", &bk.turn, COUNT(TURNS)};
     }
-    edit_settings("Text", rows, nr, bk.reflow ? 0 : "Font, spacing and margins are for EPUB, MOBI, FB2 and text.", 0);
+    edit_settings("Text", rows, nr, bk.reflow ? 0 : "Font, spacing and margins are for EPUB, MOBI, FB2 and text.", 0, 0);
     flash_pages = FLASHES[style.flash];
     settings_save();
     int restyle = style.font != was_font || style.spacing != was_spacing || style.margins != was_margins;
@@ -1032,10 +1036,123 @@ static int apply_size_to_all(int em) {
     return n;
 }
 
+/* ---- fonts to download ------------------------------------------------------------ */
+
+/* Reading fonts from Google Fonts, each with a regular, bold, italic and
+ * bold italic file. Asked with an old browser's name, Google's CSS gives
+ * static TrueType files: MuPDF draws only the default weight of the
+ * variable fonts that the fonts' own repositories ship. */
+static const char *const FONT_GET[] = {"Literata", "Bitter", "Lora", "Merriweather", "EB Garamond", "Crimson Pro",
+                                       "Source Serif 4", "Noto Serif", "Atkinson Hyperlegible", "Alegreya"};
+#define FONT_CSS "/tmp/inkwell-fonts.css"
+
+static int curl_get(const char *url, const char *out) {
+    pid_t p = fork();
+    if (p == 0) {
+        execlp("curl", "curl", "-sfL", "--max-time", "60", "-A", "Mozilla/4.0", "-o", out, url, (char *)0);
+        _exit(127);
+    }
+    int st;
+    return p < 0 || waitpid(p, &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) ? -1 : 0;
+}
+
+/* Removes the files in dir, then dir. */
+static void dir_remove(const char *dir) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    while (d && (de = readdir(d))) {
+        char p[600];
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        if (de->d_name[0] != '.') unlink(p);
+    }
+    if (d) closedir(d);
+    rmdir(dir);
+}
+
+/* Downloads a family into a hidden folder, which font_families_scan
+ * skips, and moves it into place once every file has arrived. */
+static int font_get(const char *family) {
+    static const char *const style_file[] = {"Regular", "Bold", "Italic", "BoldItalic"};
+    char q[80], name[80], url[300], part[300], dir[300], css[8192];
+    int nq = 0, nn = 0, got = 0;
+    for (const char *c = family; *c; c++) {
+        q[nq++] = *c == ' ' ? '+' : *c;
+        if (*c != ' ') name[nn++] = *c;
+    }
+    q[nq] = name[nn] = 0;
+    snprintf(url, sizeof url, "https://fonts.googleapis.com/css2?family=%s:ital,wght@0,400;0,700;1,400;1,700", q);
+    if (curl_get(url, FONT_CSS)) return -1;
+    FILE *f = fopen(FONT_CSS, "r");
+    size_t n = f ? fread(css, 1, sizeof css - 1, f) : 0;
+    if (f) fclose(f);
+    css[n] = 0;
+    snprintf(part, sizeof part, READER_FONTS "/.%s", family);
+    snprintf(dir, sizeof dir, READER_FONTS "/%s", family);
+    mkdir(READER_FONTS, 0755);
+    dir_remove(part);
+    mkdir(part, 0755);
+    for (char *b = strstr(css, "@font-face"); b; b = strstr(b + 1, "@font-face")) {
+        char *end = strchr(b, '}'), *it = strstr(b, "font-style: italic"), *w = strstr(b, "font-weight: "), *u = strstr(b, "url(");
+        if (!end || !u || u > end) continue;
+        int slot = (w && w < end && atoi(w + 13) >= 700 ? BOLD : REGULAR) | (it && it < end ? ITALIC : 0);
+        char furl[300], file[400];
+        snprintf(furl, sizeof furl, "%.*s", (int)strcspn(u + 4, ")"), u + 4);
+        snprintf(file, sizeof file, "%s/%s-%s.ttf", part, name, style_file[slot]);
+        if (curl_get(furl, file)) { got = 0; break; }
+        got++;
+    }
+    if (!got || rename(part, dir)) { dir_remove(part); return -1; }
+    sync();
+    return 0;
+}
+
+/* Scans the fonts again and keeps the chosen one, by name. */
+static void fonts_rescan(void) {
+    char was[64];
+    snprintf(was, sizeof was, "%s", fonts[style.font].name);
+    font_families_scan(READER_FONTS);
+    style.font = 0;
+    for (int i = 0; i < nfonts; i++) if (!strcmp(fonts[i].name, was)) style.font = i;
+}
+
+/* The fonts to download, each marked as on the Kindle or not. Tapping one
+ * downloads it, or asks to remove it. */
+static void get_fonts(void) {
+    static item it[COUNT(FONT_GET)];
+    int k = -1;
+    for (;;) {
+        for (int i = 0; i < COUNT(FONT_GET); i++) {
+            char dir[300];
+            struct stat st;
+            snprintf(dir, sizeof dir, READER_FONTS "/%s", FONT_GET[i]);
+            snprintf(it[i].label, sizeof it[i].label, "%s", FONT_GET[i]);
+            snprintf(it[i].sub, sizeof it[i].sub, "%s", stat(dir, &st) ? "Download" : "On this Kindle");
+            it[i].depth = 0;
+        }
+        k = pick("Fonts", it, COUNT(FONT_GET), "", k, 0);
+        if (k < 0) return;
+        char msg[160], dir[300];
+        snprintf(dir, sizeof dir, READER_FONTS "/%s", FONT_GET[k]);
+        if (strcmp(it[k].sub, "Download")) {
+            snprintf(msg, sizeof msg, "Remove %s from this Kindle?", FONT_GET[k]);
+            if (confirm("Fonts", msg, "Remove")) dir_remove(dir);
+        } else {
+            snprintf(msg, sizeof msg, "Downloading %s...", FONT_GET[k]);
+            toast(msg);
+            if (font_get(FONT_GET[k])) {
+                snprintf(msg, sizeof msg, "%s did not download. Is Wi-Fi on?", FONT_GET[k]);
+                toast(msg);
+                sleep(2);
+            }
+        }
+        fonts_rescan();
+    }
+}
+
 /* Settings for every book, from the library. Text and display settings
  * are the ones Aa changes. Font size, orientation and comic view are where
- * a new book starts, and Apply sets the font size of the books already
- * read. */
+ * a new book starts. Get fonts downloads fonts for the Font row, and
+ * Apply sets the font size of the books already read. */
 static void library_settings(void) {
     setting rows[MAX_ROWS];
     int nr = 0;
@@ -1051,7 +1168,9 @@ static void library_settings(void) {
     rows[nr++] = (setting){"Comics open in", &style.comic, COUNT(COMIC_VIEWS)};
     const char *note = advanced_display() ? "Font size, orientation and comics are for books opened for the first time."
                                           : "Font size and comics are for books opened for the first time.";
-    while (edit_settings("Settings", rows, nr, note, "Apply font size to all books")) {
+    const char *const actions[] = {"Get fonts", "Apply size to all"};
+    for (int a; (a = edit_settings("Settings", rows, nr, note, actions, 2));) {
+        if (a == 1) { get_fonts(); rows[1].count = nfonts; continue; }
         char msg[120];
         snprintf(msg, sizeof msg, "Set the font size of every book to %d?", EMS[style.size]);
         if (!confirm("Settings", msg, "Apply")) continue;
