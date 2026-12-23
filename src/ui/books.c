@@ -879,13 +879,14 @@ static int em_index(void) {
 /* ---- settings: Aa in a book, and the library's Settings page ---------------------- */
 
 typedef struct { const char *label; int *value, count; } setting;
-#define MAX_ROWS 8
+#define MAX_ROWS 9
 
 static void setting_text(const setting *s, char *out, int n) {
     int v = *s->value;
     if (s->value == &style.font) snprintf(out, n, "%s", fonts[v].name);
     else if (s->value == &style.spacing) snprintf(out, n, "%s", SPACINGS[v]);
     else if (s->value == &style.margins) snprintf(out, n, "%s", MARGINS[v].name);
+    else if (s->value == &style.justify) snprintf(out, n, "%s", JUSTIFY[v]);
     else if (s->value == &style.weight) snprintf(out, n, "%s", WEIGHTS[v].name);
     else if (s->value == &bk.turn || s->value == &style.turn) snprintf(out, n, "%s", TURNS[v]);
     else if (s->value == &style.comic) snprintf(out, n, "%s", COMIC_VIEWS[v].name);
@@ -905,12 +906,13 @@ static void setting_text(const setting *s, char *out, int n) {
  * button tapped, from 1, or 0 on Back. */
 static int edit_settings(const char *title, setting *rows, int nr, const char *note, const char *const *actions, int nact) {
     rect less[MAX_ROWS], more[MAX_ROWS], act[2];
+    int rh = LIST_Y + nr * ROW_H + 280 > H ? (H - LIST_Y - 280) / nr : ROW_H; /* nine rows and the buttons fit */
     for (int i = 0; i < nact; i++) {
         int w = (W - 2 * MARGIN - (nact - 1) * 30) / nact;
-        act[i] = (rect){MARGIN + i * (w + 30), LIST_Y + nr * ROW_H + (note ? 110 : 40), w, 100};
+        act[i] = (rect){MARGIN + i * (w + 30), LIST_Y + nr * rh + (note ? 110 : 40), w, 100};
     }
     for (int i = 0; i < nr; i++) {
-        int y = LIST_Y + i * ROW_H;
+        int y = LIST_Y + i * rh;
         less[i] = (rect){W - MARGIN - 230, y + 12, 100, 90};
         more[i] = (rect){W - MARGIN - 100, y + 12, 100, 90};
     }
@@ -918,7 +920,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
     for (;;) {
         header(title);
         for (int i = 0; i < nr; i++) {
-            int y = LIST_Y + i * ROW_H;
+            int y = LIST_Y + i * rh;
             char v[80], fit[80];
             text(&f_ui_bold, 36, MARGIN, y + 36, rows[i].label, BLACK);
             setting_text(&rows[i], v, sizeof v);
@@ -926,12 +928,12 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
             text_right(&f_ui, 32, W - MARGIN - 260, y + 40, fit, 0x40);
             pill(less[i], "<", 0);
             pill(more[i], ">", 0);
-            fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
+            fill(MARGIN, y + rh - 2, W - 2 * MARGIN, 1, 0xB0);
         }
-        if (note) text(&f_ui, 28, MARGIN, LIST_Y + nr * ROW_H + 30, note, 0x50);
+        if (note) text(&f_ui, 28, MARGIN, LIST_Y + nr * rh + 30, note, 0x50);
         for (int i = 0; i < nact; i++) pill(act[i], actions[i], 0);
         if (dirty_row < 0) flip();
-        else refresh(0, LIST_Y + dirty_row * ROW_H, W, ROW_H, WF_GC16, 0, 0);
+        else refresh(0, LIST_Y + dirty_row * rh, W, rh, WF_GC16, 0, 0);
         dirty_row = -1;
         while (dirty_row < 0) {
             event e = input_wait(-1);
@@ -962,7 +964,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
  * on Back, if its text or orientation changed. */
 static void text_settings(void) {
     int em = em_index(), was_em = em, was_font = style.font, was_spacing = style.spacing, was_margins = style.margins;
-    int was_turn = bk.turn;
+    int was_justify = style.justify, was_turn = bk.turn;
     setting rows[MAX_ROWS];
     int nr = 0;
     if (bk.reflow) {
@@ -970,6 +972,10 @@ static void text_settings(void) {
         rows[nr++] = (setting){"Font", &style.font, nfonts};
         rows[nr++] = (setting){"Line spacing", &style.spacing, COUNT(SPACINGS)};
         rows[nr++] = (setting){"Margins", &style.margins, COUNT(MARGINS)};
+        /* MuPDF sets a MOBI paragraph's align="left" after the CSS, so no
+         * style can justify it */
+        const char *dot = strrchr(bk.path, '.');
+        if (!dot || strcasecmp(dot, ".mobi")) rows[nr++] = (setting){"Justify", &style.justify, COUNT(JUSTIFY)};
     }
     if (!bk.comic) rows[nr++] = (setting){"Weight", &style.weight, COUNT(WEIGHTS)};
     if (advanced_display()) {
@@ -979,11 +985,12 @@ static void text_settings(void) {
     edit_settings("Text", rows, nr, bk.reflow ? 0 : "Font, spacing and margins are for EPUB, MOBI, FB2 and text.", 0, 0);
     flash_pages = FLASHES[style.flash];
     settings_save();
-    int restyle = style.font != was_font || style.spacing != was_spacing || style.margins != was_margins;
+    int restyle = style.font != was_font || style.spacing != was_spacing || style.margins != was_margins ||
+                  style.justify != was_justify;
     int turned = bk.turn != was_turn;
+    screen_taken_back(); /* the page replaces the whole Text screen, so it flashes, or the list ghosts */
     if (turned) {
         screen_turn(bk.turn);
-        screen_taken_back(); /* every pixel moves, so the next page flashes */
         bk.part = 0;
         pg_page = -1; /* a PDF page is fitted to the screen again */
     }
@@ -1160,14 +1167,15 @@ static void library_settings(void) {
     rows[nr++] = (setting){"Font", &style.font, nfonts};
     rows[nr++] = (setting){"Line spacing", &style.spacing, COUNT(SPACINGS)};
     rows[nr++] = (setting){"Margins", &style.margins, COUNT(MARGINS)};
+    rows[nr++] = (setting){"Justify", &style.justify, COUNT(JUSTIFY)};
     rows[nr++] = (setting){"Weight", &style.weight, COUNT(WEIGHTS)};
     if (advanced_display()) {
         rows[nr++] = (setting){"Page flash", &style.flash, COUNT(FLASHES)};
         rows[nr++] = (setting){"Orientation", &style.turn, COUNT(TURNS)};
     }
     rows[nr++] = (setting){"Comics open in", &style.comic, COUNT(COMIC_VIEWS)};
-    const char *note = advanced_display() ? "Font size, orientation and comics are for books opened for the first time."
-                                          : "Font size and comics are for books opened for the first time.";
+    const char *note = advanced_display() ? "Size, orientation and comics: for new books. Justify: not MOBI."
+                                          : "Size and comics are for new books. Justify is not for MOBI.";
     const char *const actions[] = {"Get fonts", "Apply size to all"};
     for (int a; (a = edit_settings("Settings", rows, nr, note, actions, 2));) {
         if (a == 1) { get_fonts(); rows[1].count = nfonts; continue; }

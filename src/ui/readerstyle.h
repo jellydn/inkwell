@@ -2,8 +2,7 @@
  * book. Font, line spacing and margins go to MuPDF as CSS in STYLE_CSS,
  * which Books passes to render.js on open. The weight is a grey curve
  * applied as a page is drawn, and the page flash sets eink.h's
- * flash_pages. The defaults add no CSS, so a book looks as it did before
- * these settings. Font size, orientation and comic view are only where a
+ * flash_pages. The defaults add only the Normal margins. Font size, orientation and comic view are only where a
  * new book starts. Include it once, after ui.h, with STATE_DIR defined. */
 #ifndef READERSTYLE_H
 #define READERSTYLE_H
@@ -26,11 +25,18 @@ static font_family fonts[32];
 static int nfonts;
 
 static const char *const SPACINGS[] = {"Book's own", "1.2", "1.4", "1.6", "1.8"};
+/* In pixels, as Books lays a book out in screen pixels, so a margin stays
+ * the same at every font size. MuPDF's own, 3em 2em, grew with the text:
+ * 132 and 88 pixels at size 44. Top and bottom are a little less than the
+ * sides, as the footer is below the page. */
 static const struct { const char *name, *css; } MARGINS[] = {
-    {"Narrow", "@page { margin: 1.5em 1em !important; }\n"},
-    {"Normal", ""}, /* MuPDF's own, 3em 2em */
-    {"Wide", "@page { margin: 3em 3.5em !important; }\n"},
+    {"Narrow", "@page { margin: 36px 30px !important; }\n"},
+    {"Normal", "@page { margin: 60px 60px !important; }\n"},
+    {"Wide", "@page { margin: 90px 110px !important; }\n"},
 };
+/* Book's own keeps the book's alignment; render.js only asks for justified
+ * paragraphs where the book does not say. */
+static const char *const JUSTIFY[] = {"Book's own", "On"};
 static const struct { const char *name; float gamma; } WEIGHTS[] = {{"Normal", 1}, {"Dark", 1.4f}, {"Darker", 1.8f}};
 static const int FLASHES[] = {0, 1, 2, 3, 4, 6, 8, 12, 16}; /* 0 is display.conf's interval */
 static const int EMS[] = {20, 24, 27, 30, 34, 38, 44, 52};
@@ -43,7 +49,7 @@ static const struct { const char *name; int mode; } COMIC_VIEWS[] = {{"Panels", 
 
 /* size, turn and comic are what a book gets the first time it opens; after
  * that it keeps its own. size 3 is 30, Books' size before these settings. */
-static struct { int font, spacing, margins, weight, flash, size, turn, comic; } style = {0, 0, 1, 0, 0, 3, 0, 0};
+static struct { int font, spacing, margins, justify, weight, flash, size, turn, comic; } style = {0, 0, 1, 0, 0, 0, 3, 0, 0};
 
 /* Adds a font file to a family: the one named, or else the name before the
  * first dash. The style is what follows the dash, so Literata-BoldItalic.ttf
@@ -124,6 +130,7 @@ static void style_css(FILE *f) {
     }
     if (style.spacing) fprintf(f, "* { line-height: %s !important; }\n", SPACINGS[style.spacing]);
     fputs(MARGINS[style.margins].css, f);
+    if (style.justify) fputs("p { text-align: justify !important; }\n", f);
 }
 
 /* Writes the style for render.js and says where it is, or "" for none. */
@@ -138,8 +145,8 @@ static void settings_save(void) {
     mkdir(STATE_DIR, 0755);
     FILE *f = save_begin(SETTINGS);
     if (!f) return;
-    fprintf(f, "font %s\nspacing %d\nmargins %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\n", fonts[style.font].name,
-            style.spacing, style.margins, style.weight, FLASHES[style.flash], EMS[style.size], style.turn,
+    fprintf(f, "font %s\nspacing %d\nmargins %d\njustify %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\n",
+            fonts[style.font].name, style.spacing, style.margins, style.justify, style.weight, FLASHES[style.flash], EMS[style.size], style.turn,
             COMIC_VIEWS[style.comic].mode);
     save_end(f, SETTINGS, 0);
 }
@@ -158,6 +165,7 @@ static void settings_load(const char *path) {
         if (!strcmp(line, "font")) { for (int i = 0; i < nfonts; i++) if (!strcmp(fonts[i].name, v)) style.font = i; }
         else if (!strcmp(line, "spacing") && k >= 0 && k < COUNT(SPACINGS)) style.spacing = k;
         else if (!strcmp(line, "margins") && k >= 0 && k < COUNT(MARGINS)) style.margins = k;
+        else if (!strcmp(line, "justify") && k >= 0 && k < COUNT(JUSTIFY)) style.justify = k;
         else if (!strcmp(line, "weight") && k >= 0 && k < COUNT(WEIGHTS)) style.weight = k;
         else if (!strcmp(line, "flash")) { for (int i = 0; i < COUNT(FLASHES); i++) if (FLASHES[i] == k) style.flash = i; }
         else if (!strcmp(line, "em")) { for (int i = 0; i < NEMS; i++) if (EMS[i] == k) style.size = i; }
