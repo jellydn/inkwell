@@ -902,14 +902,15 @@ static void setting_text(const setting *s, char *out, int n) {
 }
 
 /* One row per setting, with < and > to step through its choices, then a
- * note and up to two buttons side by side under the rows. Returns the
+ * note and up to four buttons, two to a line, under the rows. Returns the
  * button tapped, from 1, or 0 on Back. */
 static int edit_settings(const char *title, setting *rows, int nr, const char *note, const char *const *actions, int nact) {
-    rect less[MAX_ROWS], more[MAX_ROWS], act[2];
-    int rh = LIST_Y + nr * ROW_H + 280 > H ? (H - LIST_Y - 280) / nr : ROW_H; /* nine rows and the buttons fit */
+    rect less[MAX_ROWS], more[MAX_ROWS], act[4];
+    int below = (note ? 110 : 40) + (nact + 1) / 2 * 130 + 40;
+    int rh = LIST_Y + nr * ROW_H + below > H ? (H - LIST_Y - below) / nr : ROW_H; /* the rows and the buttons fit */
     for (int i = 0; i < nact; i++) {
-        int w = (W - 2 * MARGIN - (nact - 1) * 30) / nact;
-        act[i] = (rect){MARGIN + i * (w + 30), LIST_Y + nr * rh + (note ? 110 : 40), w, 100};
+        int w = (W - 2 * MARGIN - 30) / 2, last = i == nact - 1 && i % 2 == 0; /* an odd last one is full width */
+        act[i] = (rect){MARGIN + i % 2 * (w + 30), LIST_Y + nr * rh + (note ? 110 : 40) + i / 2 * 130, last ? W - 2 * MARGIN : w, 100};
     }
     for (int i = 0; i < nr; i++) {
         int y = LIST_Y + i * rh;
@@ -1029,7 +1030,9 @@ static int apply_size_to_all(int em) {
     int n = 0;
     while (d && (de = readdir(d))) {
         size_t len = strlen(de->d_name);
-        if (len < 5 || strcmp(de->d_name + len - 4, ".txt") || !strcmp(de->d_name, "settings.txt")) continue;
+        if (len < 5 || strcmp(de->d_name + len - 4, ".txt") || !strcmp(de->d_name, "settings.txt") ||
+            !strcmp(de->d_name, "dictionaries.txt"))
+            continue;
         char p[600];
         snprintf(p, sizeof p, STATE_DIR "/%s", de->d_name);
         book b;
@@ -1156,6 +1159,57 @@ static void get_fonts(void) {
     }
 }
 
+/* The dictionaries, in the order a lookup shows them, each with On or Off
+ * and Up and Down to move it. Every change is saved to DICT_ORDER. */
+static void dict_settings(void) {
+    int n = dicts_load(), per = (H - LIST_Y - 150) / ROW_H, top = 0;
+    const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
+    for (;;) {
+        header("Dictionaries");
+        if (!n) text(&f_ui, 32, MARGIN, LIST_Y + 40, "No dictionaries yet. Look a word up to download WordNet.", 0x50);
+        rect on[DICT_MAX], up[DICT_MAX], down[DICT_MAX];
+        for (int i = top; i < n && i < top + per; i++) {
+            int y = LIST_Y + (i - top) * ROW_H;
+            char fit[140];
+            on[i] = (rect){W - MARGIN - 490, y + 12, 170, 90};
+            up[i] = (rect){W - MARGIN - 310, y + 12, 150, 90};
+            down[i] = (rect){W - MARGIN - 150, y + 12, 150, 90};
+            text_fit(&f_ui_bold, 36, dicts[i].name, W - 2 * MARGIN - 520, fit, sizeof fit);
+            text(&f_ui_bold, 36, MARGIN, y + 36, fit, dicts[i].off ? 0x80 : BLACK);
+            pill(on[i], dicts[i].off ? "Off" : "On", !dicts[i].off);
+            if (i > 0) pill(up[i], "Up", 0);
+            if (i < n - 1) pill(down[i], "Down", 0);
+            fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
+        }
+        if (top > 0) pill(prev_b, "Previous", 0);
+        if (top + per < n) pill(next_b, "Next", 0);
+        flip();
+        for (int changed = 0; !changed;) {
+            event e = input_wait(-1);
+            if (e.type == EV_POWER) { sleep_now(); continue; }
+            if (e.type != EV_TAP) continue;
+            if (hit(back_btn, e.x, e.y)) return;
+            if (top > 0 && hit(prev_b, e.x, e.y)) { top -= per; break; }
+            if (top + per < n && hit(next_b, e.x, e.y)) { top += per; break; }
+            for (int i = top; i < n && i < top + per && !changed; i++) {
+                int to = hit(up[i], e.x, e.y) && i > 0 ? i - 1 : hit(down[i], e.x, e.y) && i < n - 1 ? i + 1 : -1;
+                if (hit(on[i], e.x, e.y)) dicts[i].off = !dicts[i].off, changed = 1;
+                else if (to >= 0) {
+                    dictionary t = dicts[i];
+                    dicts[i] = dicts[to];
+                    dicts[to] = t;
+                    changed = 1;
+                }
+            }
+            if (changed) {
+                mkdir(STATE_DIR, 0755);
+                FILE *f = save_begin(DICT_ORDER);
+                if (f) { dicts_order_save(f); save_end(f, DICT_ORDER, 0); }
+            }
+        }
+    }
+}
+
 /* Settings for every book, from the library. Text and display settings
  * are the ones Aa changes. Font size, orientation and comic view are where
  * a new book starts. Get fonts downloads fonts for the Font row, and
@@ -1176,9 +1230,10 @@ static void library_settings(void) {
     rows[nr++] = (setting){"Comics open in", &style.comic, COUNT(COMIC_VIEWS)};
     const char *note = advanced_display() ? "Size, orientation and comics: for new books. Justify: not MOBI."
                                           : "Size and comics are for new books. Justify is not for MOBI.";
-    const char *const actions[] = {"Get fonts", "Apply size to all"};
-    for (int a; (a = edit_settings("Settings", rows, nr, note, actions, 2));) {
+    const char *const actions[] = {"Get fonts", "Dictionaries", "Apply size to all"};
+    for (int a; (a = edit_settings("Settings", rows, nr, note, actions, 3));) {
         if (a == 1) { get_fonts(); rows[1].count = nfonts; continue; }
+        if (a == 2) { dict_settings(); continue; }
         char msg[120];
         snprintf(msg, sizeof msg, "Set the font size of every book to %d?", EMS[style.size]);
         if (!confirm("Settings", msg, "Apply")) continue;
