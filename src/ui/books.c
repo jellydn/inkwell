@@ -1265,7 +1265,7 @@ static void read_book(void) {
             if (target >= 0) { bk.page = target; bk.part = 0; save_state(); }
             menu = 0;
             draw_page();
-            flip();
+            flip_flash(); /* the page replaces a whole list */
             continue;
         }
         if (hit(m_mark, e.x, e.y)) {
@@ -1291,7 +1291,8 @@ static void read_book(void) {
         for (int i = 0; i < m_nb; i++) if (hit(m_b[i], e.x, e.y)) b = i;
         press_forget();
         if (b < 0) { /* anywhere else closes the menu */
-            if (e.y > HEADER_H && e.y < MENU_Y) { menu = 0; draw_page(); refresh(0, 0, W, H, WF_GC16, 0, 0); }
+            /* a flash, as a partial update leaves the menu's black header ghosted on the page */
+            if (e.y > HEADER_H && e.y < MENU_Y) { menu = 0; draw_page(); flip_flash(); }
             continue;
         }
         if (bk.reflow && b <= 1) {
@@ -1319,7 +1320,7 @@ static void read_book(void) {
         if (target >= 0 && target < bk.pages) { bk.page = target; bk.part = 0; save_state(); }
         menu = 0;
         draw_page();
-        flip();
+        flip_flash(); /* the page replaces a whole list */
     }
 }
 
