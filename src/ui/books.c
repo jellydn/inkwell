@@ -988,9 +988,9 @@ static void text_settings(void) {
     int restyle = style.font != was_font || style.spacing != was_spacing || style.margins != was_margins ||
                   style.justify != was_justify;
     int turned = bk.turn != was_turn;
-    screen_taken_back(); /* the page replaces the whole Text screen, so it flashes, or the list ghosts */
     if (turned) {
         screen_turn(bk.turn);
+        screen_taken_back(); /* every pixel moves, so the next page flashes */
         bk.part = 0;
         pg_page = -1; /* a PDF page is fitted to the screen again */
     }
@@ -1246,7 +1246,7 @@ static void read_book(void) {
             text_settings();
             menu = 0;
             draw_page();
-            flip();
+            flip_flash(); /* the page replaces the whole Text screen, or its rows ghost */
             continue;
         }
         if (hit(m_find, e.x, e.y)) {
