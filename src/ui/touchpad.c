@@ -7,9 +7,16 @@
  * driver, so this app speaks HID through FunctionFS: it writes the
  * descriptors to ep0, a child process answers the computer's control
  * requests on ep0, and reports go out on ep1. The usb-hid helper swaps
- * USB networking for this gadget and back. */
+ * USB networking for this gadget and back. Over Wi-Fi instead, the app is a
+ * Barrier/Deskflow server and the computer runs one of their clients; Type
+ * then adds a full on-screen keyboard (it works over USB too). */
 #include "ui.h"
+#include <arpa/inet.h>
 #include <endian.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 #include <linux/usb/ch9.h>
 #include <linux/usb/functionfs.h>
 #include <signal.h>
@@ -125,9 +132,26 @@ static void ep0_loop(int ep0, int out) {
 static int ep0 = -1, ep1 = -1, link_fd = -1, link_state = LINK_NONE;
 static pid_t ep0_child;
 
+/* Runs a program and waits for it. */
+static int run(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0); dup2(null, 1); dup2(null, 2);
+        for (int fd = 3; fd < 256; fd++) close(fd);
+        sigset_t none; /* on_signal blocks them all, and udhcpd would keep that */
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, 0);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int st = 0;
+    if (pid > 0) waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
 /* Runs usb-hid, which sits beside this program, in /usr/local/bin in the
- * image or in the app's own folder from a catalog, with one argument, and
- * waits for it. */
+ * image or in the app's own folder from a catalog, with one argument. */
 static int helper(const char *arg) {
     static char path[300];
     if (!path[0]) {
@@ -138,20 +162,7 @@ static int helper(const char *arg) {
         if (!slash) return -1;
         strcpy(slash + 1, "usb-hid");
     }
-    pid_t pid = fork();
-    if (pid == 0) {
-        int null = open("/dev/null", O_RDWR);
-        dup2(null, 0); dup2(null, 1); dup2(null, 2);
-        for (int fd = 3; fd < 256; fd++) close(fd);
-        sigset_t none; /* on_signal blocks them all, and udhcpd would keep that */
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, 0);
-        execl(path, "usb-hid", arg, (char *)0);
-        _exit(127);
-    }
-    int st = 0;
-    if (pid > 0) waitpid(pid, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    return run((char *[]){path, (char *)arg, 0});
 }
 
 static int hid_start(void) {
@@ -184,10 +195,200 @@ static void hid_stop(void) {
     helper("stop");
 }
 
+/* ---- HID over Wi-Fi ---------------------------------------------------------- */
+
+/* Over Wi-Fi the Kindle is a Barrier/Deskflow server, the side that owns the
+ * keyboard and mouse, and the computer runs the normal Deskflow, Input Leap
+ * or Barrier client, which turns what it receives into real input. Messages
+ * are length-prefixed, with big-endian integers. The app still builds HID
+ * reports as for USB, and wifi_report() turns each one into messages, so
+ * every page works the same way in both modes. No TLS yet: the client must
+ * have TLS turned off. */
+#define WIFI_PORT 24800
+static int wifi, wifi_listen = -1, wifi_peer = -1;
+static char wifi_name[64], wifi_rx[512];
+static int wifi_rx_n;
+static long wifi_alive_ms;
+/* What the computer was last told is down, so each report sends changes. */
+static int sent_buttons, sent_mod, sent_key;
+
+static void put16(unsigned char **p, int v) { *(*p)++ = v >> 8; *(*p)++ = v; }
+static void put32(unsigned char **p, unsigned v) { put16(p, v >> 16); put16(p, v & 0xffff); }
+
+/* Sends one message: a 4-byte code such as "DMRM" and then its fields. */
+static void wifi_send(const char *code, const unsigned char *body, int n) {
+    unsigned char m[64], *p = m;
+    if (wifi_peer < 0) return;
+    put32(&p, 4 + n);
+    memcpy(p, code, 4);
+    memcpy(p + 4, body, n);
+    send(wifi_peer, m, 8 + n, MSG_NOSIGNAL);
+}
+
+static void wifi_drop(void) {
+    if (wifi_peer >= 0) close(wifi_peer);
+    wifi_peer = -1;
+    wifi_rx_n = 0;
+    sent_buttons = sent_mod = sent_key = 0;
+    link_state = LINK_NONE;
+}
+
+/* The stock firewall drops new connections on Wi-Fi except to the SSH
+ * ports, so the port is opened only while the app runs. iptables lives in
+ * the stock root. */
+static void wifi_firewall(const char *op) {
+    run((char *[]){"/usr/sbin/chroot", "/proc/1/root", "iptables", (char *)op, "INPUT", "-p", "tcp", "--dport", "24800", "-j", "ACCEPT", 0});
+}
+static void wifi_stop(void) { wifi_firewall("-D"); }
+
+static int wifi_start(void) {
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(WIFI_PORT)};
+    int one = 1;
+    wifi_firewall("-I");
+    atexit(wifi_stop);
+    wifi_listen = socket(AF_INET, SOCK_STREAM, 0);
+    if (wifi_listen < 0) return -1;
+    setsockopt(wifi_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    if (bind(wifi_listen, (struct sockaddr *)&a, sizeof a) || listen(wifi_listen, 1)) return -1;
+    fcntl(wifi_listen, F_SETFL, O_NONBLOCK);
+    return 0;
+}
+
+/* One message from the client: its hello, its screen, or a keep-alive. */
+static void wifi_message(const unsigned char *m, int n) {
+    if (n >= 11 && !memcmp(m, "Barrier", 7)) {
+        /* "Barrier", version, then its name as a length and the bytes. */
+        int len = n >= 15 ? (m[11] << 24 | m[12] << 16 | m[13] << 8 | m[14]) : 0;
+        if (len < 0 || len > n - 15) len = n - 15 > 0 ? n - 15 : 0;
+        snprintf(wifi_name, sizeof wifi_name, "%.*s", len, m + 15);
+        wifi_send("QINF", 0, 0);
+    } else if (n >= 18 && !memcmp(m, "DINF", 4)) {
+        /* Its screen: x, y, width, height, warp, then where the pointer is.
+         * The client finishes its handshake on the options message (none
+         * here), then the pointer enters its screen where it already is. */
+        unsigned char b[10], *p = b, none[4] = {0};
+        wifi_send("CIAK", 0, 0);
+        wifi_send("CROP", 0, 0);
+        wifi_send("DSOP", none, 4);
+        memcpy(b, m + 14, 4);
+        p += 4;
+        put32(&p, 1);
+        put16(&p, 0);
+        wifi_send("CINN", b, sizeof b);
+        link_state = LINK_ON;
+    }
+}
+
+/* Accepts a client, reads what it sends, and keeps the link alive. Called
+ * at least twice a second from the main loop. */
+static void wifi_poll(void) {
+    int fd = accept(wifi_listen, 0, 0);
+    if (fd >= 0) {
+        if (wifi_peer >= 0) close(fd); /* one computer at a time */
+        else {
+            int one = 1;
+            unsigned char hello[4], *p = hello;
+            wifi_peer = fd;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            put16(&p, 1);
+            put16(&p, 6);
+            /* The hello has no code of its own: it starts with "Barrier". */
+            unsigned char m[15], *q = m;
+            put32(&q, 11);
+            memcpy(q, "Barrier", 7);
+            memcpy(q + 7, hello, 4);
+            send(fd, m, sizeof m, MSG_NOSIGNAL);
+            wifi_alive_ms = mono_ms();
+        }
+    }
+    if (wifi_peer < 0) return;
+    ssize_t got;
+    while ((got = recv(wifi_peer, wifi_rx + wifi_rx_n, sizeof wifi_rx - wifi_rx_n, MSG_DONTWAIT)) > 0) {
+        wifi_rx_n += got;
+        for (;;) {
+            unsigned char *b = (unsigned char *)wifi_rx;
+            int len = wifi_rx_n >= 4 ? (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) : -1;
+            if (len < 0 || wifi_rx_n < 4 + len) break;
+            wifi_message(b + 4, len);
+            wifi_rx_n -= 4 + len;
+            memmove(wifi_rx, wifi_rx + 4 + len, wifi_rx_n);
+        }
+        if (wifi_rx_n == (int)sizeof wifi_rx) wifi_rx_n = 0; /* a message too big for us */
+    }
+    if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) { wifi_drop(); return; }
+    /* The client drops the link after three missed keep-alives, 3 s apart. */
+    if (mono_ms() - wifi_alive_ms >= 3000) { wifi_send("CALV", 0, 0); wifi_alive_ms = mono_ms(); }
+}
+
+/* US layout: the character each HID key usage types, without and with
+ * Shift; 0 for keys that type none. The on-screen keyboard uses the same
+ * tables the other way round. */
+static const char hid_plain[] = "\0\0\0\0abcdefghijklmnopqrstuvwxyz1234567890\0\0\0\0 -=[]\\\0;'`,./";
+static const char hid_shift[] = "\0\0\0\0ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
+
+/* Barrier's key id for a HID usage: the character it types, or one of the
+ * 0xEFxx ids for keys that type none. */
+static int key_id(int usage, int shift) {
+    if (usage > 0 && usage < (int)sizeof hid_plain - 1 && hid_plain[usage]) return (unsigned char)(shift ? hid_shift : hid_plain)[usage];
+    switch (usage) {
+    case 0x28: return 0xEF0D; case 0x29: return 0xEF1B; case 0x2a: return 0xEF08; case 0x2b: return 0xEF09;
+    case 0x4c: return 0xEFFF; case 0x4f: return 0xEF53; case 0x50: return 0xEF51; case 0x51: return 0xEF54; case 0x52: return 0xEF52;
+    }
+    return 0;
+}
+
+/* HID modifier bits (Ctrl, Shift, Alt, GUI) as Barrier's mask bits and the
+ * key ids of the left-hand modifier keys. GUI is Super, Cmd on a Mac. */
+static const int mod_mask[4] = {0x0002, 0x0001, 0x0004, 0x0010}, mod_key[4] = {0xEFE3, 0xEFE1, 0xEFE9, 0xEFEB};
+
+
+static int barrier_mask(int mod) {
+    int m = 0;
+    for (int i = 0; i < 4; i++) if (mod & 1 << i) m |= mod_mask[i];
+    return m;
+}
+
+static void wifi_key(const char *code, int id, int mod, int button) {
+    unsigned char b[6], *p = b;
+    put16(&p, id);
+    put16(&p, barrier_mask(mod));
+    put16(&p, button);
+    wifi_send(code, b, sizeof b);
+}
+
+static void wifi_report(const unsigned char *r) {
+    unsigned char b[4], *p;
+    if (r[0] == 1) {
+        int dx = (signed char)r[2], dy = (signed char)r[3], wheel = (signed char)r[4];
+        if (dx || dy) { p = b; put16(&p, dx); put16(&p, dy); wifi_send("DMRM", b, 4); }
+        /* HID buttons are left 1, right 2, middle 4; Barrier's 1, 3, 2. */
+        static const int bit[3] = {1, 2, 4}, id[3] = {1, 3, 2};
+        for (int i = 0; i < 3; i++)
+            if ((r[1] ^ sent_buttons) & bit[i]) { b[0] = id[i]; wifi_send(r[1] & bit[i] ? "DMDN" : "DMUP", b, 1); }
+        sent_buttons = r[1];
+        if (wheel) { p = b; put16(&p, 0); put16(&p, wheel * 120); wifi_send("DMWM", b, 4); }
+        return;
+    }
+    /* Keyboard: the key comes up before its modifiers and goes down after
+     * them, as a real keyboard does. */
+    int mod = r[1] & 0x0f, key = r[3];
+    if (sent_key && sent_key != key) wifi_key("DKUP", key_id(sent_key, sent_mod & 2), sent_mod, sent_key);
+    for (int i = 0; i < 4; i++) {
+        int was = sent_mod & 1 << i, now = mod & 1 << i;
+        if (was == now) continue;
+        int m = now ? sent_mod | 1 << i : sent_mod & ~(1 << i);
+        wifi_key(now ? "DKDN" : "DKUP", mod_key[i], now ? m : sent_mod, 0xE0 + i);
+        sent_mod = m;
+    }
+    if (key && key != sent_key) wifi_key("DKDN", key_id(key, mod & 2), mod, key);
+    sent_key = key;
+}
+
 /* 1 when the link state changed. */
 static int link_poll(void) {
     unsigned char b;
     int old = link_state;
+    if (wifi) wifi_poll();
     while (link_fd >= 0 && read(link_fd, &b, 1) == 1) link_state = b;
     return link_state != old;
 }
@@ -196,7 +397,9 @@ static int link_poll(void) {
  * out only while it has the gadget enabled. */
 static void report(const unsigned char *r, int n) {
     link_poll();
-    if (link_state == LINK_ON && ep1 >= 0) write(ep1, r, n);
+    if (link_state != LINK_ON) return;
+    if (wifi) wifi_report(r);
+    else if (ep1 >= 0) write(ep1, r, n);
 }
 
 static int buttons;
@@ -260,9 +463,11 @@ static void macro_down(const macro *m) {
 #define STRIP_W 150
 #define GAP 24
 
-enum { PAGE_PAD, PAGE_KEYS };
+enum { PAGE_PAD, PAGE_KEYS, PAGE_TYPE, PAGES };
+static const char *const page_name[PAGES] = {"Pad", "Keys", "Type"};
 static int page;
 static rect pad, strip, left_btn, right_btn, switch_btn, macro_r[NMACROS];
+static char wifi_ip[32], typed[128];
 
 static void layout(void) {
     int buttons_y = H - BUTTON_H - 40, area_h = buttons_y - PAD_Y - GAP, half = (W - 2 * MARGIN - GAP) / 2;
@@ -278,14 +483,24 @@ static void layout(void) {
 }
 
 static const char *status_text(void) {
+    static char s[160];
     if (link_state == LINK_ASLEEP) return "The computer is asleep.";
+    if (link_state != LINK_ON && wifi) {
+        snprintf(s, sizeof s, "In Deskflow, connect to %s (TLS off).", wifi_ip);
+        return s;
+    }
     if (link_state != LINK_ON) return "Plug the USB cable into a computer.";
-    return page == PAGE_KEYS ? "Connected. Tap a key to send it." : "Connected. Drag to move, two fingers to scroll.";
+    const char *what = page == PAGE_KEYS ? "Tap a key to send it." : page == PAGE_TYPE ? "Type to the computer." : "Drag to move, two fingers to scroll.";
+    if (wifi) snprintf(s, sizeof s, "%s: %s", wifi_name[0] ? wifi_name : "Connected", what);
+    else snprintf(s, sizeof s, "Connected. %s", what);
+    return s;
 }
 
 static void draw_status(void) {
+    char fit[160];
     fill(0, STATUS_Y - 6, W, PAD_Y - STATUS_Y - 6, WHITE);
-    text(&f_ui, 36, MARGIN, STATUS_Y, status_text(), link_state == LINK_ON ? BLACK : 0x50);
+    text_fit(&f_ui, 36, status_text(), W - 2 * MARGIN, fit, sizeof fit);
+    text(&f_ui, 36, MARGIN, STATUS_Y, fit, link_state == LINK_ON ? BLACK : 0x50);
 }
 
 static void draw_area(rect r, const char *label) {
@@ -311,10 +526,13 @@ static void draw_macro(int i) {
 static void draw_page(void) {
     layout();
     header("Touchpad");
-    pill(switch_btn, page == PAGE_KEYS ? "Pad" : "Keys", 0);
+    pill(switch_btn, page_name[(page + 1) % PAGES], 0);
     draw_status();
     if (page == PAGE_KEYS) {
         for (int i = 0; i < NMACROS; i++) draw_macro(i);
+    } else if (page == PAGE_TYPE) {
+        field_draw(typed, 0, 0);
+        kb_draw();
     } else {
         draw_area(pad, "Touchpad");
         draw_area(strip, "Scroll");
@@ -423,34 +641,113 @@ static void pad_follow(void) {
 }
 
 /* Killed, as at shutdown: atexit does not run then. Every call in
- * hid_stop is safe in a signal handler. */
+ * hid_stop and wifi_stop (fork, exec, wait) is safe in a signal handler. */
 static void on_signal(int sig) {
     (void)sig;
-    hid_stop();
+    if (wifi) wifi_stop();
+    else hid_stop();
     _exit(0);
+}
+
+/* ---- typing --------------------------------------------------------------- */
+
+/* Sends a character from the on-screen keyboard as the key that types it on
+ * a US layout, with Shift when it needs one. */
+static void type_char(int c) {
+    for (int u = 4; u < (int)sizeof hid_plain - 1; u++) {
+        if (hid_plain[u] == c) { key_report(0, u); key_report(0, 0); return; }
+        if (hid_shift[u] == c) { key_report(M_SHIFT, u); key_report(0, 0); return; }
+    }
+}
+
+/* Echoes what was typed in the field above the keyboard, as text_entry does. */
+static void typed_add(int code) {
+    int n = strlen(typed);
+    if (code == K_ENTER) typed[0] = 0;
+    else if (code == K_BACK) { if (n) typed[n - 1] = 0; }
+    else {
+        if (n >= (int)sizeof typed - 2) memmove(typed, typed + 1, n--);
+        typed[n] = code;
+        typed[n + 1] = 0;
+    }
+    field_draw(typed, 0, 0);
+    type_frame(MARGIN, FIELD_Y, W - 2 * MARGIN, FIELD_H);
+}
+
+/* ---- choosing USB or Wi-Fi ------------------------------------------------- */
+
+static int ip_of(const char *ifname, char *out) {
+    struct ifreq r;
+    int s = socket(AF_INET, SOCK_DGRAM, 0), ok = -1;
+    memset(&r, 0, sizeof r);
+    strncpy(r.ifr_name, ifname, IFNAMSIZ - 1);
+    if (s >= 0 && ioctl(s, SIOCGIFADDR, &r) == 0) { strcpy(out, inet_ntoa(((struct sockaddr_in *)&r.ifr_addr)->sin_addr)); ok = 0; }
+    if (s >= 0) close(s);
+    return ok;
+}
+
+/* 0 for USB, 1 for Wi-Fi, -1 to go back. */
+static int choose_mode(void) {
+    rect usb = {MARGIN, 420, W - 2 * MARGIN, 150}, air = {MARGIN, 640, W - 2 * MARGIN, 150};
+    header("Touchpad");
+    text(&f_ui, 36, MARGIN, STATUS_Y + 40, "How should the Kindle reach the computer?", BLACK);
+    pill(usb, "USB cable", 0);
+    pill(air, "Wi-Fi", 0);
+    text(&f_ui, 30, MARGIN, 830, "Wi-Fi needs Deskflow, Input Leap or Barrier", 0x50);
+    text(&f_ui, 30, MARGIN, 876, "on the computer, as a client with TLS off.", 0x50);
+    flip();
+    for (;;) {
+        event e = input_wait(-1);
+        if (e.type == EV_POWER) return -1;
+        if (e.type == EV_DOWN) {
+            if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+            else if (hit(usb, e.x, e.y)) press_on(usb);
+            else if (hit(air, e.x, e.y)) press_on(air);
+            continue;
+        }
+        if (e.type != EV_TAP) continue;
+        press_forget();
+        if (hit(back_btn, e.x, e.y)) return -1;
+        if (hit(usb, e.x, e.y)) return 0;
+        if (hit(air, e.x, e.y)) return 1;
+    }
+}
+
+static void wait_for_back(const char *msg) {
+    message_page(msg);
+    for (;;) {
+        event e = input_wait(-1);
+        if (e.type == EV_POWER || (e.type == EV_TAP && hit(back_btn, e.x, e.y))) return;
+    }
 }
 
 /* No touch for a long time: give the port back and go home, which sleeps. */
 static void idle_exit(void) { exit(0); }
 
-int main(void) {
+int main(int argc, char **argv) {
     if (fb_open() || fonts_load()) return 1;
     input_open();
-    message_page("Taking over the USB port...");
-    atexit(hid_stop);
+    /* "touchpad usb" or "touchpad wifi" skips the choice. */
+    wifi = argc > 1 ? !strcmp(argv[1], "wifi") : choose_mode();
+    if (wifi < 0) return 0;
     struct sigaction sa = {.sa_handler = on_signal};
     sigfillset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, 0);
     sigaction(SIGINT, &sa, 0);
     sigaction(SIGHUP, &sa, 0);
-    if (hid_start()) {
-        hid_stop();
-        message_page("The USB port could not become a touchpad.");
-        for (;;) {
-            event e = input_wait(-1);
-            if (e.type == EV_POWER || (e.type == EV_TAP && hit(back_btn, e.x, e.y))) return 0;
+    if (wifi) {
+        if (ip_of("wlan0", wifi_ip)) { wait_for_back("Join a Wi-Fi network first, in the Wi-Fi app."); return 0; }
+        if (wifi_start()) { wait_for_back("Could not listen on port 24800."); return 0; }
+    } else {
+        message_page("Taking over the USB port...");
+        atexit(hid_stop);
+        if (hid_start()) {
+            hid_stop();
+            wait_for_back("The USB port could not become a touchpad.");
+            return 0;
         }
     }
+    kb_enter_label = "Enter";
     idle_hook = idle_exit;
     want_moves = coalesce_moves = 1;
     mac = access(OS_FILE, F_OK) == 0;
@@ -461,12 +758,16 @@ int main(void) {
 
     /* Where the finger in the strip was at the last report. held is the
      * macro key down. The pad follows its fingers in pad_follow. */
-    int ly = 0, in_pad = 0, in_strip = 0, scroll_rest = 0, held = -1;
+    int ly = 0, in_pad = 0, in_strip = 0, scroll_rest = 0, held = -1, typing = 0;
     for (;;) {
         event e = input_wait(500);
         pad_follow();
         if (link_poll()) { draw_status(); refresh(0, STATUS_Y - 6, W, PAD_Y - STATUS_Y - 6, WF_GC16, 0, 0); }
-        if (e.type == EV_NONE) continue;
+        if (e.type == EV_NONE) {
+            /* Typing pauses: draw the field in full grey again. */
+            if (typing) { type_settle(MARGIN, FIELD_Y, W - 2 * MARGIN, FIELD_H); typing = 0; }
+            continue;
+        }
         if (e.type == EV_POWER) return 0;
         if (e.type == EV_DOWN) {
             ly = e.y; scroll_rest = 0;
@@ -477,6 +778,7 @@ int main(void) {
             else if (hit(switch_btn, e.x, e.y)) press_on(switch_btn);
             else if (page == PAGE_PAD && hit(left_btn, e.x, e.y)) press_on(left_btn);
             else if (page == PAGE_PAD && hit(right_btn, e.x, e.y)) press_on(right_btn);
+            else if (page == PAGE_TYPE) kb_down(e.x, e.y);
             else if (page == PAGE_KEYS)
                 for (int i = 0; i < NMACROS; i++)
                     if (hit(macro_r[i], e.x, e.y)) {
@@ -506,8 +808,17 @@ int main(void) {
         if (hit(back_btn, e.x, e.y)) { press_forget(); return 0; }
         if (hit(switch_btn, e.x, e.y)) {
             press_forget();
-            page = page == PAGE_KEYS ? PAGE_PAD : PAGE_KEYS;
+            page = (page + 1) % PAGES;
+            kb_shift = kb_sym = 0;
             draw_page();
+            continue;
+        }
+        if (page == PAGE_TYPE) {
+            int c = kb_tap(e.x, e.y);
+            if (c == K_ENTER) { key_report(0, 0x28); key_report(0, 0); }
+            else if (c == K_BACK) { key_report(0, 0x2a); key_report(0, 0); }
+            else if (c > 0) type_char(c);
+            if (c != K_NONE) { typed_add(c); typing = 1; }
             continue;
         }
         if (page == PAGE_PAD && hit(left_btn, e.x, e.y)) { press_off(); click(1); continue; }
