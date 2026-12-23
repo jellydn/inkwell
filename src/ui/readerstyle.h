@@ -3,7 +3,8 @@
  * which Books passes to render.js on open. The weight is a grey curve
  * applied as a page is drawn, and the page flash sets eink.h's
  * flash_pages. The defaults add no CSS, so a book looks as it did before
- * these settings. Include it once, after ui.h, with STATE_DIR defined. */
+ * these settings. Font size, orientation and comic view are only where a
+ * new book starts. Include it once, after ui.h, with STATE_DIR defined. */
 #ifndef READERSTYLE_H
 #define READERSTYLE_H
 #include <ctype.h>
@@ -32,9 +33,17 @@ static const struct { const char *name, *css; } MARGINS[] = {
 };
 static const struct { const char *name; float gamma; } WEIGHTS[] = {{"Normal", 1}, {"Dark", 1.4f}, {"Darker", 1.8f}};
 static const int FLASHES[] = {0, 1, 2, 3, 4, 6, 8, 12, 16}; /* 0 is display.conf's interval */
+static const int EMS[] = {20, 24, 27, 30, 34, 38, 44, 52};
+/* Orientation, in the order of eink.h's UPRIGHT, TURNED_RIGHT and TURNED_LEFT. */
+static const char *const TURNS[] = {"Upright", "Turned right", "Turned left"};
+/* How a new comic opens, and the view mode each choice gives the book. */
+static const struct { const char *name; int mode; } COMIC_VIEWS[] = {{"Panels", 2}, {"Whole page", 0}};
 #define COUNT(a) (int)(sizeof a / sizeof *a)
+#define NEMS COUNT(EMS)
 
-static struct { int font, spacing, margins, weight, flash; } style = {0, 0, 1, 0, 0};
+/* size, turn and comic are what a book gets the first time it opens; after
+ * that it keeps its own. size 3 is 30, Books' size before these settings. */
+static struct { int font, spacing, margins, weight, flash, size, turn, comic; } style = {0, 0, 1, 0, 0, 3, 0, 0};
 
 /* Adds a font file to a family: the one named, or else the name before the
  * first dash. The style is what follows the dash, so Literata-BoldItalic.ttf
@@ -129,8 +138,9 @@ static void settings_save(void) {
     mkdir(STATE_DIR, 0755);
     FILE *f = save_begin(SETTINGS);
     if (!f) return;
-    fprintf(f, "font %s\nspacing %d\nmargins %d\nweight %d\nflash %d\n", fonts[style.font].name, style.spacing,
-            style.margins, style.weight, FLASHES[style.flash]);
+    fprintf(f, "font %s\nspacing %d\nmargins %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\n", fonts[style.font].name,
+            style.spacing, style.margins, style.weight, FLASHES[style.flash], EMS[style.size], style.turn,
+            COMIC_VIEWS[style.comic].mode);
     save_end(f, SETTINGS, 0);
 }
 
@@ -150,6 +160,9 @@ static void settings_load(const char *path) {
         else if (!strcmp(line, "margins") && k >= 0 && k < COUNT(MARGINS)) style.margins = k;
         else if (!strcmp(line, "weight") && k >= 0 && k < COUNT(WEIGHTS)) style.weight = k;
         else if (!strcmp(line, "flash")) { for (int i = 0; i < COUNT(FLASHES); i++) if (FLASHES[i] == k) style.flash = i; }
+        else if (!strcmp(line, "em")) { for (int i = 0; i < NEMS; i++) if (EMS[i] == k) style.size = i; }
+        else if (!strcmp(line, "turn") && k >= 0 && k < COUNT(TURNS)) style.turn = k;
+        else if (!strcmp(line, "comic")) { for (int i = 0; i < COUNT(COMIC_VIEWS); i++) if (COMIC_VIEWS[i].mode == k) style.comic = i; }
     }
     if (f) fclose(f);
     flash_pages = FLASHES[style.flash];

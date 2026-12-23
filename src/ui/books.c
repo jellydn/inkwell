@@ -45,14 +45,9 @@
 #include "stardict.h"
 #include "lookup.h"
 #include "highlights.h"
+#include "icons.h"
 
 #define HOLD_MS 500 /* how long a finger rests on a word to look it up */
-
-static const int EMS[] = {20, 24, 27, 30, 34, 38, 44, 52};
-#define NEMS (int)(sizeof EMS / sizeof *EMS)
-/* Orientation, for each book, in the order of eink.h's UPRIGHT,
- * TURNED_RIGHT and TURNED_LEFT. */
-static const char *const TURNS[] = {"Upright", "Turned right", "Turned left"};
 
 /* ---- the render helper ----------------------------------------------------------- */
 
@@ -291,23 +286,24 @@ static unsigned long fnv(const char *s) {
 /* The file beside the reader state for doc with the extension ext, such as ".txt". */
 static void state_path(const char *doc, const char *ext, char *out, int n) { snprintf(out, n, STATE_DIR "/%08lx%s", fnv(doc), ext); }
 
-static void save_state(void) {
+/* Returns 0 when the state is saved. */
+static int save_book(const book *b) {
     char p[600];
     mkdir(STATE_DIR, 0755);
-    state_path(bk.path, ".txt", p, sizeof p);
+    state_path(b->path, ".txt", p, sizeof p);
     FILE *f = save_begin(p);
-    if (!f) return;
-    fprintf(f, "path %s\ntitle %s\npage %d\npages %d\nem %d\nmode %d\nturn %d\nopened %ld\n", bk.path, bk.title, bk.page,
-            bk.pages, bk.em, bk.mode, bk.turn, bk.opened);
-    for (int i = 0; i < bk.nmarks; i++) fprintf(f, "mark %d\n", bk.marks[i]);
-    save_end(f, p, 0);
+    if (!f) return -1;
+    fprintf(f, "path %s\ntitle %s\npage %d\npages %d\nem %d\nmode %d\nturn %d\nopened %ld\n", b->path, b->title, b->page,
+            b->pages, b->em, b->mode, b->turn, b->opened);
+    for (int i = 0; i < b->nmarks; i++) fprintf(f, "mark %d\n", b->marks[i]);
+    return save_end(f, p, 0);
 }
+static void save_state(void) { save_book(&bk); }
 
-/* Fills in what was saved for a document: page, size, view, orientation,
+/* Fills in what a state file holds: path, page, size, view, orientation,
  * bookmarks. */
-static void load_state(const char *doc, book *b) {
-    char p[600], line[700];
-    state_path(doc, ".txt", p, sizeof p);
+static void load_state_file(const char *p, book *b) {
+    char line[700];
     FILE *f = fopen(p, "r");
     if (!f) return;
     while (fgets(line, sizeof line, f)) {
@@ -315,7 +311,8 @@ static void load_state(const char *doc, book *b) {
         char *v = strchr(line, ' ');
         if (!v) continue;
         *v++ = 0;
-        if (!strcmp(line, "title")) snprintf(b->title, sizeof b->title, "%s", v);
+        if (!strcmp(line, "path")) snprintf(b->path, sizeof b->path, "%s", v);
+        else if (!strcmp(line, "title")) snprintf(b->title, sizeof b->title, "%s", v);
         else if (!strcmp(line, "page")) b->page = atoi(v);
         else if (!strcmp(line, "pages")) b->pages = atoi(v);
         else if (!strcmp(line, "em")) b->em = atoi(v);
@@ -325,6 +322,13 @@ static void load_state(const char *doc, book *b) {
         else if (!strcmp(line, "mark") && b->nmarks < 100) b->marks[b->nmarks++] = atoi(v);
     }
     fclose(f);
+}
+/* What was saved for doc. The path stays doc's own. */
+static void load_state(const char *doc, book *b) {
+    char p[600];
+    state_path(doc, ".txt", p, sizeof p);
+    load_state_file(p, b);
+    snprintf(b->path, sizeof b->path, "%s", doc);
 }
 
 static void file_title(const char *path, char *out, int n) {
@@ -605,12 +609,15 @@ static void draw_page(void) {
 
 typedef struct { char label[220], sub[120]; int value, depth; } item;
 
-/* Shows a paged list and returns the index tapped, or -1 for Back. */
-static int pick(const char *title, item *it, int n, const char *empty, int start) {
+/* Shows a paged list and returns the index tapped, -1 for Back, or -2
+ * for the gear in the header, which shows when gear is set. */
+static int pick(const char *title, item *it, int n, const char *empty, int start, int gear) {
     int per = (H - LIST_Y - 150) / ROW_H, top = start >= 0 ? start / per * per : 0;
     const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
+    const rect gear_b = {W - MARGIN - 110, 28, 120, 110};
     for (;;) {
         header(title);
+        if (gear) icon_gear(gear_b.x + gear_b.w / 2.0f, gear_b.y + gear_b.h / 2.0f, 96);
         if (!n) text(&f_ui, 36, MARGIN, LIST_Y + 40, empty, 0x50);
         for (int i = top; i < n && i < top + per; i++) {
             int y = LIST_Y + (i - top) * ROW_H, x = MARGIN + it[i].depth * 34;
@@ -634,6 +641,7 @@ static int pick(const char *title, item *it, int n, const char *empty, int start
             if (e.type == EV_POWER) { sleep_now(); continue; }
             if (e.type == EV_DOWN) {
                 if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+                else if (gear && hit(gear_b, e.x, e.y)) press_on(gear_b);
                 else if (top > 0 && hit(prev_b, e.x, e.y)) press_on(prev_b);
                 else if (top + per < n && hit(next_b, e.x, e.y)) press_on(next_b);
                 else if (e.y >= LIST_Y && e.y < LIST_Y + per * ROW_H) {
@@ -645,6 +653,7 @@ static int pick(const char *title, item *it, int n, const char *empty, int start
             if (e.type != EV_TAP) continue;
             press_forget();
             if (hit(back_btn, e.x, e.y)) return -1;
+            if (gear && hit(gear_b, e.x, e.y)) return -2;
             if (top > 0 && hit(prev_b, e.x, e.y)) { top -= per; break; }
             if (top + per < n && hit(next_b, e.x, e.y)) { top += per; break; }
             if (e.y >= LIST_Y && e.y < LIST_Y + per * ROW_H) {
@@ -673,7 +682,7 @@ static int show_contents(void) {
         else it[n].sub[0] = 0;
         n++;
     }
-    int k = pick("Contents", it, n, "This book has no table of contents.", -1);
+    int k = pick("Contents", it, n, "This book has no table of contents.", -1, 0);
     return k >= 0 && it[k].value >= 0 ? it[k].value : -1;
 }
 
@@ -689,7 +698,7 @@ static int show_marks(void) {
         if (!it[i].label[0]) snprintf(it[i].label, sizeof it[i].label, "Page %d", bk.marks[i] + 1);
         snprintf(it[i].sub, sizeof it[i].sub, "page %d", bk.marks[i] + 1);
     }
-    int k = pick("Bookmarks", it, bk.nmarks, "No bookmarks yet. Open the menu and tap the ribbon to add one.", -1);
+    int k = pick("Bookmarks", it, bk.nmarks, "No bookmarks yet. Open the menu and tap the ribbon to add one.", -1, 0);
     return k >= 0 ? it[k].value : -1;
 }
 
@@ -805,11 +814,12 @@ static int open_book(const char *path) {
     char r[1200];
     memset(&bk, 0, sizeof bk);
     snprintf(bk.path, sizeof bk.path, "%s", path);
-    bk.em = 30;
+    bk.em = EMS[style.size];
+    bk.turn = style.turn;
     load_state(path, &bk);
     const char *dot = strrchr(path, '.');
     bk.comic = dot && (!strcasecmp(dot, ".cbz") || !strcasecmp(dot, ".cbt"));
-    if (bk.comic && !bk.opened) bk.mode = 2; /* a new comic opens in Panels */
+    if (bk.comic && !bk.opened) bk.mode = COMIC_VIEWS[style.comic].mode;
     int saved_pages = bk.pages;
     if (!advanced_display()) bk.turn = UPRIGHT;
     screen_turn(bk.turn); /* before the layout, which takes W and VIEW_H */
@@ -827,7 +837,10 @@ static int open_book(const char *path) {
     if (!bk.title[0]) file_title(path, bk.title, sizeof bk.title);
     snprintf(bk.author, sizeof bk.author, "%s", author);
     /* the same font size gives the same pages; otherwise keep the place by fraction */
-    if (saved_pages && saved_pages != bk.pages && bk.reflow) bk.page = (int)((float)bk.page / saved_pages * bk.pages);
+    if (saved_pages && saved_pages != bk.pages && bk.reflow) {
+        bk.page = (int)((float)bk.page / saved_pages * bk.pages);
+        for (int i = 0; i < bk.nmarks; i++) bk.marks[i] = (int)((float)bk.marks[i] / saved_pages * bk.pages);
+    }
     if (bk.page >= bk.pages) bk.page = bk.pages - 1;
     if (bk.page < 0) bk.page = 0;
     bk.opened = (long)time(0);
@@ -863,17 +876,19 @@ static int em_index(void) {
     return k;
 }
 
-/* ---- Aa: text and display settings ------------------------------------------------ */
+/* ---- settings: Aa in a book, and the library's Settings page ---------------------- */
 
 typedef struct { const char *label; int *value, count; } setting;
+#define MAX_ROWS 8
 
-static void setting_text(const setting *s, int em, char *out, int n) {
+static void setting_text(const setting *s, char *out, int n) {
     int v = *s->value;
     if (s->value == &style.font) snprintf(out, n, "%s", fonts[v].name);
     else if (s->value == &style.spacing) snprintf(out, n, "%s", SPACINGS[v]);
     else if (s->value == &style.margins) snprintf(out, n, "%s", MARGINS[v].name);
     else if (s->value == &style.weight) snprintf(out, n, "%s", WEIGHTS[v].name);
-    else if (s->value == &bk.turn) snprintf(out, n, "%s", TURNS[v]);
+    else if (s->value == &bk.turn || s->value == &style.turn) snprintf(out, n, "%s", TURNS[v]);
+    else if (s->value == &style.comic) snprintf(out, n, "%s", COMIC_VIEWS[v].name);
     else if (s->value == &style.flash) {
         int saved = flash_pages, every;
         flash_pages = FLASHES[v];
@@ -882,16 +897,69 @@ static void setting_text(const setting *s, int em, char *out, int n) {
         if (!v) snprintf(out, n, "Default, every %d", every);
         else if (every == 1) snprintf(out, n, "Every page");
         else snprintf(out, n, "Every %d pages", every);
-    } else snprintf(out, n, "%d", EMS[em]);
+    } else snprintf(out, n, "%d", EMS[v]); /* a font size */
 }
 
-/* One row per setting, with < and > to step through its choices. The
- * book is laid out again once, on Back, if its text or orientation
- * changed. */
+/* One row per setting, with < and > to step through its choices, then a
+ * note and, when action is set, a button under the rows. Returns 1 when
+ * the button is tapped, 0 on Back. */
+static int edit_settings(const char *title, setting *rows, int nr, const char *note, const char *action) {
+    rect less[MAX_ROWS], more[MAX_ROWS], act = {MARGIN, LIST_Y + nr * ROW_H + (note ? 110 : 40), W - 2 * MARGIN, 100};
+    for (int i = 0; i < nr; i++) {
+        int y = LIST_Y + i * ROW_H;
+        less[i] = (rect){W - MARGIN - 230, y + 12, 100, 90};
+        more[i] = (rect){W - MARGIN - 100, y + 12, 100, 90};
+    }
+    int dirty_row = -1;
+    for (;;) {
+        header(title);
+        for (int i = 0; i < nr; i++) {
+            int y = LIST_Y + i * ROW_H;
+            char v[80], fit[80];
+            text(&f_ui_bold, 36, MARGIN, y + 36, rows[i].label, BLACK);
+            setting_text(&rows[i], v, sizeof v);
+            text_fit(&f_ui, 32, v, W - 2 * MARGIN - 300 - 260, fit, sizeof fit);
+            text_right(&f_ui, 32, W - MARGIN - 260, y + 40, fit, 0x40);
+            pill(less[i], "<", 0);
+            pill(more[i], ">", 0);
+            fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
+        }
+        if (note) text(&f_ui, 28, MARGIN, LIST_Y + nr * ROW_H + 30, note, 0x50);
+        if (action) pill(act, action, 0);
+        if (dirty_row < 0) flip();
+        else refresh(0, LIST_Y + dirty_row * ROW_H, W, ROW_H, WF_GC16, 0, 0);
+        dirty_row = -1;
+        while (dirty_row < 0) {
+            event e = input_wait(-1);
+            if (e.type == EV_POWER) { sleep_now(); continue; }
+            if (e.type == EV_DOWN) {
+                if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+                if (action && hit(act, e.x, e.y)) press_on(act);
+                for (int i = 0; i < nr; i++) {
+                    if (hit(less[i], e.x, e.y)) press_on(less[i]);
+                    if (hit(more[i], e.x, e.y)) press_on(more[i]);
+                }
+                continue;
+            }
+            if (e.type != EV_TAP) continue;
+            press_forget();
+            if (hit(back_btn, e.x, e.y)) return 0;
+            if (action && hit(act, e.x, e.y)) return 1;
+            for (int i = 0; i < nr; i++) {
+                int step = hit(less[i], e.x, e.y) ? -1 : hit(more[i], e.x, e.y) ? 1 : 0, v = *rows[i].value + step;
+                if (step && v >= 0 && v < rows[i].count) { *rows[i].value = v; dirty_row = i; }
+            }
+            if (dirty_row < 0) press_off();
+        }
+    }
+}
+
+/* The book's text and display settings. The book is laid out again once,
+ * on Back, if its text or orientation changed. */
 static void text_settings(void) {
     int em = em_index(), was_em = em, was_font = style.font, was_spacing = style.spacing, was_margins = style.margins;
     int was_turn = bk.turn;
-    setting rows[7];
+    setting rows[MAX_ROWS];
     int nr = 0;
     if (bk.reflow) {
         rows[nr++] = (setting){"Font size", &em, NEMS};
@@ -904,53 +972,7 @@ static void text_settings(void) {
         rows[nr++] = (setting){"Page flash", &style.flash, COUNT(FLASHES)};
         rows[nr++] = (setting){"Orientation", &bk.turn, COUNT(TURNS)};
     }
-    rect less[7], more[7];
-    for (int i = 0; i < nr; i++) {
-        int y = LIST_Y + i * ROW_H;
-        less[i] = (rect){W - MARGIN - 230, y + 12, 100, 90};
-        more[i] = (rect){W - MARGIN - 100, y + 12, 100, 90};
-    }
-    int dirty_row = -1;
-    for (;;) {
-        header("Text");
-        for (int i = 0; i < nr; i++) {
-            int y = LIST_Y + i * ROW_H;
-            char v[80], fit[80];
-            text(&f_ui_bold, 36, MARGIN, y + 36, rows[i].label, BLACK);
-            setting_text(&rows[i], em, v, sizeof v);
-            text_fit(&f_ui, 32, v, W - 2 * MARGIN - 300 - 260, fit, sizeof fit);
-            text_right(&f_ui, 32, W - MARGIN - 260, y + 40, fit, 0x40);
-            pill(less[i], "<", 0);
-            pill(more[i], ">", 0);
-            fill(MARGIN, y + ROW_H - 2, W - 2 * MARGIN, 1, 0xB0);
-        }
-        if (!bk.reflow)
-            text(&f_ui, 28, MARGIN, LIST_Y + nr * ROW_H + 30, "Font, spacing and margins are for EPUB, MOBI, FB2 and text.", 0x50);
-        if (dirty_row < 0) flip();
-        else refresh(0, LIST_Y + dirty_row * ROW_H, W, ROW_H, WF_GC16, 0, 0);
-        dirty_row = -1;
-        while (dirty_row < 0) {
-            event e = input_wait(-1);
-            if (e.type == EV_POWER) { sleep_now(); continue; }
-            if (e.type == EV_DOWN) {
-                if (hit(back_btn, e.x, e.y)) press_on(back_btn);
-                for (int i = 0; i < nr; i++) {
-                    if (hit(less[i], e.x, e.y)) press_on(less[i]);
-                    if (hit(more[i], e.x, e.y)) press_on(more[i]);
-                }
-                continue;
-            }
-            if (e.type != EV_TAP) continue;
-            press_forget();
-            if (hit(back_btn, e.x, e.y)) goto done;
-            for (int i = 0; i < nr; i++) {
-                int step = hit(less[i], e.x, e.y) ? -1 : hit(more[i], e.x, e.y) ? 1 : 0, v = *rows[i].value + step;
-                if (step && v >= 0 && v < rows[i].count) { *rows[i].value = v; dirty_row = i; }
-            }
-            if (dirty_row < 0) press_off();
-        }
-    }
-done:
+    edit_settings("Text", rows, nr, bk.reflow ? 0 : "Font, spacing and margins are for EPUB, MOBI, FB2 and text.", 0);
     flash_pages = FLASHES[style.flash];
     settings_save();
     int restyle = style.font != was_font || style.spacing != was_spacing || style.margins != was_margins;
@@ -966,6 +988,79 @@ done:
         relayout(EMS[em], restyle);
     }
     save_state();
+}
+
+/* Asks msg with Cancel and the button yes. Returns 1 for yes. */
+static int confirm(const char *title, const char *msg, const char *yes) {
+    const rect no_b = {MARGIN, LIST_Y + 160, 300, 100}, yes_b = {W - MARGIN - 300, LIST_Y + 160, 300, 100};
+    header(title);
+    char fit[200];
+    text_fit(&f_ui_bold, 36, msg, W - 2 * MARGIN, fit, sizeof fit);
+    text(&f_ui_bold, 36, MARGIN, LIST_Y + 40, fit, BLACK);
+    pill(no_b, "Cancel", 0);
+    pill(yes_b, yes, 1);
+    flip();
+    for (;;) {
+        event e = input_wait(-1);
+        if (e.type == EV_POWER) { sleep_now(); continue; }
+        if (e.type != EV_TAP) continue;
+        if (hit(yes_b, e.x, e.y)) return 1;
+        if (hit(no_b, e.x, e.y) || hit(back_btn, e.x, e.y)) return 0;
+    }
+}
+
+/* Sets the font size em in every book's saved state, through the same
+ * files Books reads on open. Each book keeps its place and bookmarks by
+ * fraction the next time it opens. Returns how many books changed. */
+static int apply_size_to_all(int em) {
+    DIR *d = opendir(STATE_DIR);
+    struct dirent *de;
+    int n = 0;
+    while (d && (de = readdir(d))) {
+        size_t len = strlen(de->d_name);
+        if (len < 5 || strcmp(de->d_name + len - 4, ".txt") || !strcmp(de->d_name, "settings.txt")) continue;
+        char p[600];
+        snprintf(p, sizeof p, STATE_DIR "/%s", de->d_name);
+        book b;
+        memset(&b, 0, sizeof b);
+        load_state_file(p, &b);
+        if (!b.path[0] || b.em == em) continue;
+        b.em = em;
+        if (!save_book(&b)) n++;
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+/* Settings for every book, from the library. Text and display settings
+ * are the ones Aa changes. Font size, orientation and comic view are where
+ * a new book starts, and Apply sets the font size of the books already
+ * read. */
+static void library_settings(void) {
+    setting rows[MAX_ROWS];
+    int nr = 0;
+    rows[nr++] = (setting){"Font size", &style.size, NEMS};
+    rows[nr++] = (setting){"Font", &style.font, nfonts};
+    rows[nr++] = (setting){"Line spacing", &style.spacing, COUNT(SPACINGS)};
+    rows[nr++] = (setting){"Margins", &style.margins, COUNT(MARGINS)};
+    rows[nr++] = (setting){"Weight", &style.weight, COUNT(WEIGHTS)};
+    if (advanced_display()) {
+        rows[nr++] = (setting){"Page flash", &style.flash, COUNT(FLASHES)};
+        rows[nr++] = (setting){"Orientation", &style.turn, COUNT(TURNS)};
+    }
+    rows[nr++] = (setting){"Comics open in", &style.comic, COUNT(COMIC_VIEWS)};
+    const char *note = advanced_display() ? "Font size, orientation and comics are for books opened for the first time."
+                                          : "Font size and comics are for books opened for the first time.";
+    while (edit_settings("Settings", rows, nr, note, "Apply font size to all books")) {
+        char msg[120];
+        snprintf(msg, sizeof msg, "Set the font size of every book to %d?", EMS[style.size]);
+        if (!confirm("Settings", msg, "Apply")) continue;
+        snprintf(msg, sizeof msg, "%d books now use %d.", apply_size_to_all(EMS[style.size]), EMS[style.size]);
+        toast(msg);
+        sleep(2);
+    }
+    flash_pages = FLASHES[style.flash];
+    settings_save();
 }
 
 static void go(int page, int part) {
@@ -1160,7 +1255,8 @@ static void library(void) {
             else snprintf(it[i].sub, sizeof it[i].sub, "%s  new", fmt);
             it[i].depth = 0;
         }
-        int k = pick("Books", it, nlib, "Copy EPUB, PDF or text files into documents.", -1);
+        int k = pick("Books", it, nlib, "Copy EPUB, PDF or text files into documents.", -1, 1);
+        if (k == -2) { library_settings(); continue; }
         if (k < 0) return;
         toast("Opening...");
         if (open_book(lib[k].path)) { toast("This file could not be opened."); sleep(2); continue; }

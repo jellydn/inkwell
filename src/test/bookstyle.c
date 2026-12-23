@@ -106,6 +106,19 @@ int main(int argc, char **argv) {
     check(style.spacing == 0, "a value out of range keeps the default");
     check(style.margins == 2 && style.weight == 1, "margins and weight");
     check(FLASHES[style.flash] == 4 && flash_pages == 4 && flash_every() == 4, "the page flash overrides display.conf");
+    check(EMS[style.size] == 30 && style.turn == 0 && COMIC_VIEWS[style.comic].mode == 2,
+          "an older file without em, turn or comic starts books as before: 30, upright, Panels");
+
+    f = fopen(conf, "w");
+    fputs("em 38\nturn 2\ncomic 0\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(EMS[style.size] == 38 && style.turn == 2 && COMIC_VIEWS[style.comic].mode == 0, "new books' size, orientation, view");
+    f = fopen(conf, "w");
+    fputs("em 31\nturn 3\ncomic 1\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(EMS[style.size] == 38 && style.turn == 2 && style.comic == 1, "a size, orientation or view not on the list is ignored");
 
     f = fopen(conf, "w");
     fputs("font Gone\nflash 5\n", f);

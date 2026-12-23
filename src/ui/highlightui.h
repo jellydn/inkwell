@@ -209,7 +209,7 @@ static int show_highlights(void) {
             snprintf(it[n].label, sizeof it[n].label, "%s", hls[i].text);
             snprintf(it[n].sub, sizeof it[n].sub, "%spage %d", hls[i].note[0] ? "note  " : "", (int)(hls[i].pos * bk.pages) + 1);
         }
-        int k = pick("Highlights", it, n, "No highlights yet. Hold a word, drag over a passage and lift.", -1);
+        int k = pick("Highlights", it, n, "No highlights yet. Hold a word, drag over a passage and lift.", -1, 0);
         if (k < 0) return -1;
         if (it[k].value < 0) {
             toast(clippings_export(STATE_DIR, CLIPPINGS) ? "The export failed." : "Saved as Inkwell Clippings.txt in documents.");
