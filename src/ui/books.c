@@ -1303,7 +1303,7 @@ static void read_book(void) {
             save_state();
             draw_page();
             draw_menu();
-            flip();
+            flip_flash(); /* every line moves, and the toast would ghost */
             continue;
         }
         if (!bk.reflow && b == 0) {
