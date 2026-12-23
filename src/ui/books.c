@@ -615,6 +615,7 @@ static int pick(const char *title, item *it, int n, const char *empty, int start
     int per = (H - LIST_Y - 150) / ROW_H, top = start >= 0 ? start / per * per : 0;
     const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
     const rect gear_b = {W - MARGIN - 110, 28, 120, 110};
+    int first = 1;
     for (;;) {
         header(title);
         if (gear) icon_gear(gear_b.x + gear_b.w / 2.0f, gear_b.y + gear_b.h / 2.0f, 96);
@@ -635,7 +636,9 @@ static int pick(const char *title, item *it, int n, const char *empty, int start
             snprintf(pgs, sizeof pgs, "%d / %d", top / per + 1, (n + per - 1) / per);
             text_center(&f_ui, 30, W / 2, H - 92, pgs, 0x50);
         }
-        flip();
+        if (first) flip_flash(); /* the list replaces a whole other screen */
+        else flip();
+        first = 0;
         for (;;) {
             event e = input_wait(-1);
             if (e.type == EV_POWER) { sleep_now(); continue; }
@@ -917,7 +920,7 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
         less[i] = (rect){W - MARGIN - 230, y + 12, 100, 90};
         more[i] = (rect){W - MARGIN - 100, y + 12, 100, 90};
     }
-    int dirty_row = -1;
+    int dirty_row = -1, first = 1;
     for (;;) {
         header(title);
         for (int i = 0; i < nr; i++) {
@@ -933,8 +936,11 @@ static int edit_settings(const char *title, setting *rows, int nr, const char *n
         }
         if (note) text(&f_ui, 28, MARGIN, LIST_Y + nr * rh + 30, note, 0x50);
         for (int i = 0; i < nact; i++) pill(act[i], actions[i], 0);
-        if (dirty_row < 0) flip();
+        /* the first draw replaces a whole other screen, so it flashes */
+        if (first) flip_flash();
+        else if (dirty_row < 0) flip();
         else refresh(0, LIST_Y + dirty_row * rh, W, rh, WF_GC16, 0, 0);
+        first = 0;
         dirty_row = -1;
         while (dirty_row < 0) {
             event e = input_wait(-1);
@@ -1159,14 +1165,51 @@ static void get_fonts(void) {
     }
 }
 
+/* Free dictionaries to download, each marked as on the Kindle or not.
+ * Tapping one downloads it, or asks to remove it. */
+static void get_dicts(void) {
+    static item it[COUNT(DICT_GET)];
+    int k = -1;
+    for (;;) {
+        for (int i = 0; i < COUNT(DICT_GET); i++) {
+            snprintf(it[i].label, sizeof it[i].label, "%s", DICT_GET[i].name);
+            snprintf(it[i].sub, sizeof it[i].sub, "%s", dict_installed(i) ? "On this Kindle" : DICT_GET[i].size);
+            it[i].depth = 0;
+        }
+        k = pick("Get dictionaries", it, COUNT(DICT_GET), "", k, 0);
+        if (k < 0) return;
+        char msg[200];
+        if (dict_installed(k)) {
+            snprintf(msg, sizeof msg, "Remove %s from this Kindle?", DICT_GET[k].name);
+            if (confirm("Get dictionaries", msg, "Remove")) dict_remove(k);
+        } else {
+            /* the order so far is saved, so the new one comes after it */
+            mkdir(STATE_DIR, 0755);
+            FILE *f = save_begin(DICT_ORDER);
+            if (f && dicts_load()) { dicts_order_save(f); save_end(f, DICT_ORDER, 0); }
+            else if (f) { fclose(f); unlink(DICT_ORDER ".new"); }
+            snprintf(msg, sizeof msg, "Downloading %s (%s)...", DICT_GET[k].name, DICT_GET[k].size);
+            toast(msg);
+            if (dict_download(k)) {
+                snprintf(msg, sizeof msg, "%s did not download. Is Wi-Fi on?", DICT_GET[k].name);
+                toast(msg);
+                sleep(2);
+            }
+        }
+        dicts_forget(); /* the next dicts_load finds the change, in DICT_ORDER's order */
+    }
+}
+
 /* The dictionaries, in the order a lookup shows them, each with On or Off
- * and Up and Down to move it. Every change is saved to DICT_ORDER. */
+ * and Up and Down to move it. Every change is saved to DICT_ORDER. Get
+ * more opens the dictionaries to download. */
 static void dict_settings(void) {
-    int n = dicts_load(), per = (H - LIST_Y - 150) / ROW_H, top = 0;
+    int n = dicts_load(), per = (H - LIST_Y - 260) / ROW_H, top = 0, first = 1, dirty0 = -1, dirty1 = -1;
     const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
+    const rect get_b = {MARGIN, H - 240, W - 2 * MARGIN, 100};
     for (;;) {
         header("Dictionaries");
-        if (!n) text(&f_ui, 32, MARGIN, LIST_Y + 40, "No dictionaries yet. Look a word up to download WordNet.", 0x50);
+        if (!n) text(&f_ui, 32, MARGIN, LIST_Y + 40, "No dictionaries yet. Tap Get dictionaries.", 0x50);
         rect on[DICT_MAX], up[DICT_MAX], down[DICT_MAX];
         for (int i = top; i < n && i < top + per; i++) {
             int y = LIST_Y + (i - top) * ROW_H;
@@ -1183,7 +1226,18 @@ static void dict_settings(void) {
         }
         if (top > 0) pill(prev_b, "Previous", 0);
         if (top + per < n) pill(next_b, "Next", 0);
-        flip();
+        pill(get_b, "Get dictionaries", 0);
+        /* A new screen or page flashes, or the last one ghosts. A tap redraws
+         * only its rows: one for On or Off, two for a move. */
+        if (first || dirty0 < 0) flip_flash();
+        else {
+            int lo = dirty0 < dirty1 ? dirty0 : dirty1, hi = dirty0 < dirty1 ? dirty1 : dirty0;
+            if (lo < top) lo = top;
+            if (hi >= top + per) hi = top + per - 1;
+            refresh(0, LIST_Y + (lo - top) * ROW_H, W, (hi - lo + 1) * ROW_H, WF_GC16, 0, 0);
+        }
+        first = 0;
+        dirty0 = dirty1 = -1;
         for (int changed = 0; !changed;) {
             event e = input_wait(-1);
             if (e.type == EV_POWER) { sleep_now(); continue; }
@@ -1191,14 +1245,22 @@ static void dict_settings(void) {
             if (hit(back_btn, e.x, e.y)) return;
             if (top > 0 && hit(prev_b, e.x, e.y)) { top -= per; break; }
             if (top + per < n && hit(next_b, e.x, e.y)) { top += per; break; }
+            if (hit(get_b, e.x, e.y)) {
+                get_dicts();
+                n = dicts_load();
+                if (top >= n) top = 0;
+                break;
+            }
             for (int i = top; i < n && i < top + per && !changed; i++) {
                 int to = hit(up[i], e.x, e.y) && i > 0 ? i - 1 : hit(down[i], e.x, e.y) && i < n - 1 ? i + 1 : -1;
-                if (hit(on[i], e.x, e.y)) dicts[i].off = !dicts[i].off, changed = 1;
+                if (hit(on[i], e.x, e.y)) dicts[i].off = !dicts[i].off, changed = 1, dirty0 = dirty1 = i;
                 else if (to >= 0) {
                     dictionary t = dicts[i];
                     dicts[i] = dicts[to];
                     dicts[to] = t;
                     changed = 1;
+                    dirty0 = i;
+                    dirty1 = to;
                 }
             }
             if (changed) {

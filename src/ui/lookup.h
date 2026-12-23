@@ -12,30 +12,80 @@
 #define CARD_LINES_MAX 800
 enum { CARD_CLOSED, CARD_TYPE };
 
-/* WordNet 1.7 as StarDict (10 MB, from KOReader's list of dictionaries),
- * checked against its SHA-256 before it is unpacked. */
-#define WORDNET_URL "https://gitlab.com/avsej/dicts-stardict-form-xdxf/raw/d636cc5e8d4a47e22ac7466f4af6d435a8a3f650/001/stardict-comn_dictd03_wn-2.4.2.tar.gz"
-#define WORDNET_SHA256 "f7570f98c18214d73210f67aba9b3daa1555ef74a10c02b42c2286a24292140c"
+/* Free StarDict dictionaries Books can download, from KOReader's list
+ * (frontend/ui/data/dictionaries.lua): name, size, archive, its SHA-256
+ * and the folder it unpacks to. The first, WordNet 1.7, is what the card
+ * offers when there are no dictionaries yet. Each is checked against its
+ * SHA-256 before it is unpacked, so one the source changes stops
+ * downloading until its line here is updated. */
+static const struct { const char *name, *size, *url, *sha256, *folder; } DICT_GET[] = {
+    {"WordNet 1.7 (English)", "10 MB",
+     "https://gitlab.com/avsej/dicts-stardict-form-xdxf/raw/d636cc5e8d4a47e22ac7466f4af6d435a8a3f650/001/stardict-comn_dictd03_wn-2.4.2.tar.gz",
+     "f7570f98c18214d73210f67aba9b3daa1555ef74a10c02b42c2286a24292140c", "stardict-comn_dictd03_wn-2.4.2"},
+    {"Open English WordNet 2026", "9 MB",
+     "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026-plus-stardict.zip",
+     "6bee2d6a633cb10b52b0331c58a26c2b9c9a279373aa64b8b5cc90c8d438a425", "english-wordnet-2026-plus-stardict"},
+    {"GNU Collaborative Dictionary of English", "15 MB", "https://build.koreader.rocks/download/dict/gcide.tar.gz",
+     "be3c1293e3ebcd9bfbfea24b0a73381def27be665dec4c23c03896d4b42ab7f1", "gcide"},
+    {"Online Etymology Dictionary", "6 MB",
+     "https://gitlab.com/koreader/stardict-dictionaries/uploads/ce281fd8b5e83751d5c7b82d1e07a663/etymonline.tar.gz",
+     "e1aaf29fda77dafff4d171cf9bb136ce5f688c23cded3669e9ae85e6591d32da", "etymonline"},
+    {"English Idioms", "1 MB",
+     "https://gitlab.com/avsej/dicts-stardict-form-xdxf/raw/d636cc5e8d4a47e22ac7466f4af6d435a8a3f650/002c/stardict-comn_sdict05_idioms_eng_eng-2.4.2.tar.gz",
+     "0d7c7aecd0abaf023c537067b90f253dc210360dffde2191710772d9b8474df4", "stardict-idioms_eng_eng-2.4.2"},
+    {"English-Vietnamese", "13 MB", "https://khoicandev.github.io/ovdp-mirror/en-vi.tar.gz",
+     "0d85c3317efcbdad18988887aacee31ff24ca32afad3205ab158bef1c21f1e2a", "en-vi"},
+    {"Vietnamese-English", "2 MB", "https://khoicandev.github.io/ovdp-mirror/vi-en.tar.gz",
+     "627c33d2d3526e9ba0afc4331e15b654507d1b61b31b0630f56b935ea8bcdf4b", "vi-en"},
+    {"Vietnamese-English Wiktionary", "1 MB",
+     "https://github.com/Vuizur/Wiktionary-Dictionaries/raw/master/Vietnamese-English%20Wiktionary%20dictionary%20stardict.tar.gz",
+     "fc5ea9c7c5d1ff51c3d28966bd230e1e78f02cf241c4fa290da1a5ae42230e42", "Vietnamese-English Wiktionary dictionary stardict"},
+    {"Japanese-English Wiktionary", "6 MB",
+     "https://github.com/Vuizur/Wiktionary-Dictionaries/raw/master/Japanese-English%20Wiktionary%20dictionary%20stardict.tar.gz",
+     "041339f3f772d8d25afdd94ddfbff3a6c7b800f031bd73bb007fff26fff9b00d", "Japanese-English Wiktionary dictionary stardict"},
+    {"Japanese-Vietnamese", "12 MB", "https://khoicandev.github.io/ovdp-mirror/ja-vi.tar.gz",
+     "2bd6d7654fd5a12ee31d74404111bc9566abaffe0de42098008673cd87149948", "ja-vi"},
+};
 #define DOWNLOAD_DIR "/mnt/us/documents/dictionaries"
 
-/* Downloads WordNet into DOWNLOAD_DIR and unpacks it. 0 when it worked. */
-static int dict_download(void) {
-    static const char script[] =
-        "mkdir -p " DOWNLOAD_DIR " && cd " DOWNLOAD_DIR " && "
-        "curl -sfL --max-time 600 -o wordnet.tar.gz.part '" WORDNET_URL "' && "
-        "echo '" WORDNET_SHA256 "  wordnet.tar.gz.part' | sha256sum -c - && "
-        "tar -xzf wordnet.tar.gz.part; s=$?; rm -f wordnet.tar.gz.part; exit $s";
+/* Runs script with sh, its arguments as $1..., and waits. 0 when it worked. */
+static int dict_sh(const char *script, const char *a, const char *b, const char *c, const char *d) {
     pid_t pid = fork();
     if (pid == 0) {
         int null = open("/dev/null", O_WRONLY);
         dup2(null, 1);
         dup2(null, 2);
-        execl("/bin/sh", "sh", "-c", script, (char *)0);
+        execl("/bin/sh", "sh", "-c", script, "sh", a, b, c, d, (char *)0);
         _exit(127);
     }
     int st = 0;
     if (pid < 0 || waitpid(pid, &st, 0) != pid) return -1;
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
+}
+
+/* Downloads DICT_GET[k] into DOWNLOAD_DIR. It unpacks in a hidden folder,
+ * which dicts_scan skips, and only its own folder moves into place. Its
+ * .ifo then takes the list's name, as some are named like "star_vietanh".
+ * 0 when it worked. */
+static int dict_download(int k) {
+    static const char script[] =
+        "mkdir -p " DOWNLOAD_DIR " && cd " DOWNLOAD_DIR " && rm -rf .get && mkdir .get && cd .get && "
+        "curl -sfL --max-time 600 -o part \"$1\" && echo \"$2  part\" | sha256sum -c - && "
+        "case \"$1\" in *.zip) unzip -q part ;; *) tar -xzf part ;; esac && "
+        "[ -d \"$3\" ] && sed -i \"s/^bookname=.*/bookname=$4/\" \"$3\"/*.ifo && "
+        "rm -rf \"../$3\" && mv \"$3\" ..; s=$?; cd .. && rm -rf .get; sync; exit $s";
+    return dict_sh(script, DICT_GET[k].url, DICT_GET[k].sha256, DICT_GET[k].folder, DICT_GET[k].name);
+}
+
+static int dict_installed(int k) {
+    char p[300];
+    struct stat st;
+    snprintf(p, sizeof p, DOWNLOAD_DIR "/%s", DICT_GET[k].folder);
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+}
+
+static void dict_remove(int k) {
+    dict_sh("cd " DOWNLOAD_DIR " && rm -rf \"$1\" && sync", DICT_GET[k].folder, "", "", "");
 }
 
 typedef struct { const char *start; int len; } card_line;
@@ -95,7 +145,7 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
         else refresh(card.x, card.y, card.w, card.h, WF_GC16, 0, 0);
         whole = 0;
         if (downloading) { /* the card says so while it runs */
-            int failed = dict_download();
+            int failed = dict_download(0);
             dicts_forget();
             ndefs = dict_lookup(word, defs, DICT_MAX);
             none = failed ? "The download failed. Is Wi-Fi on?" : "This word is not in your dictionaries.";
