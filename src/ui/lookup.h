@@ -48,8 +48,12 @@ static const struct { const char *name, *size, *url, *sha256, *folder; } DICT_GE
 };
 #define DOWNLOAD_DIR "/mnt/us/documents/dictionaries"
 
-/* Runs script with sh, its arguments as $1..., and waits. 0 when it worked. */
-static int dict_sh(const char *script, const char *a, const char *b, const char *c, const char *d) {
+/* Runs script with sh, its arguments as $1..., and waits. With size set,
+ * such as "6 MB", a toast shows how much of DOWNLOAD_DIR/.get/part has
+ * arrived, short enough to fit.
+ * Taps made meanwhile are dropped, so they do not act on the screen after
+ * it. 0 when it worked. */
+static int dict_sh(const char *script, const char *a, const char *b, const char *c, const char *d, const char *size) {
     pid_t pid = fork();
     if (pid == 0) {
         int null = open("/dev/null", O_WRONLY);
@@ -58,8 +62,23 @@ static int dict_sh(const char *script, const char *a, const char *b, const char 
         execl("/bin/sh", "sh", "-c", script, "sh", a, b, c, d, (char *)0);
         _exit(127);
     }
+    if (pid < 0) return -1;
     int st = 0;
-    if (pid < 0 || waitpid(pid, &st, 0) != pid) return -1;
+    long shown = -1;
+    for (pid_t r; (r = waitpid(pid, &st, WNOHANG)) != pid;) {
+        if (r < 0 && errno != EINTR) return -1;
+        struct stat sb;
+        long kb = stat(DOWNLOAD_DIR "/.get/part", &sb) ? 0 : (long)(sb.st_size / 1024);
+        if (size && kb / 200 != shown) {
+            char msg[80];
+            shown = kb / 200;
+            if (kb >= 200) snprintf(msg, sizeof msg, "Downloading %.1f of %s", kb / 1024.0, size);
+            else snprintf(msg, sizeof msg, "Downloading...");
+            toast(msg);
+        }
+        usleep(300000);
+    }
+    input_drain();
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
 }
 
@@ -67,14 +86,14 @@ static int dict_sh(const char *script, const char *a, const char *b, const char 
  * which dicts_scan skips, and only its own folder moves into place. Its
  * .ifo then takes the list's name, as some are named like "star_vietanh".
  * 0 when it worked. */
-static int dict_download(int k) {
+static int dict_download(int k, const char *size) {
     static const char script[] =
         "mkdir -p " DOWNLOAD_DIR " && cd " DOWNLOAD_DIR " && rm -rf .get && mkdir .get && cd .get && "
         "curl -sfL --max-time 600 -o part \"$1\" && echo \"$2  part\" | sha256sum -c - && "
         "case \"$1\" in *.zip) unzip -q part ;; *) tar -xzf part ;; esac && "
         "[ -d \"$3\" ] && sed -i \"s/^bookname=.*/bookname=$4/\" \"$3\"/*.ifo && "
         "rm -rf \"../$3\" && mv \"$3\" ..; s=$?; cd .. && rm -rf .get; sync; exit $s";
-    return dict_sh(script, DICT_GET[k].url, DICT_GET[k].sha256, DICT_GET[k].folder, DICT_GET[k].name);
+    return dict_sh(script, DICT_GET[k].url, DICT_GET[k].sha256, DICT_GET[k].folder, DICT_GET[k].name, size);
 }
 
 static int dict_installed(int k) {
@@ -85,7 +104,7 @@ static int dict_installed(int k) {
 }
 
 static void dict_remove(int k) {
-    dict_sh("cd " DOWNLOAD_DIR " && rm -rf \"$1\" && sync", DICT_GET[k].folder, "", "", "");
+    dict_sh("cd " DOWNLOAD_DIR " && rm -rf \"$1\" && sync", DICT_GET[k].folder, "", "", "", 0);
 }
 
 typedef struct { const char *start; int len; } card_line;
@@ -145,7 +164,7 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
         else refresh(card.x, card.y, card.w, card.h, WF_GC16, 0, 0);
         whole = 0;
         if (downloading) { /* the card says so while it runs */
-            int failed = dict_download(0);
+            int failed = dict_download(0, 0);
             dicts_forget();
             ndefs = dict_lookup(word, defs, DICT_MAX);
             none = failed ? "The download failed. Is Wi-Fi on?" : "This word is not in your dictionaries.";

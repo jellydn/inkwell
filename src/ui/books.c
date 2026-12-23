@@ -1188,9 +1188,7 @@ static void get_dicts(void) {
             FILE *f = save_begin(DICT_ORDER);
             if (f && dicts_load()) { dicts_order_save(f); save_end(f, DICT_ORDER, 0); }
             else if (f) { fclose(f); unlink(DICT_ORDER ".new"); }
-            snprintf(msg, sizeof msg, "Downloading %s (%s)...", DICT_GET[k].name, DICT_GET[k].size);
-            toast(msg);
-            if (dict_download(k)) {
+            if (dict_download(k, DICT_GET[k].size)) {
                 snprintf(msg, sizeof msg, "%s did not download. Is Wi-Fi on?", DICT_GET[k].name);
                 toast(msg);
                 sleep(2);
