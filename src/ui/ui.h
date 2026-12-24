@@ -119,7 +119,10 @@ static void toast(const char *msg) {
 enum { K_NONE = 0, K_BACK = -1, K_ENTER = -2, K_SHIFT = -3, K_SYMBOLS = -4, K_SPACE = -5 };
 
 static const char *const kb_letters[4] = {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"};
-static const char *const kb_symbols[4] = {"1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.?/\\|"};
+static const char *const kb_symbols[4] = {"1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",.?/\\"};
+/* The last row fits 7 keys between shift and del, so Shift on the symbols
+ * page swaps it for the symbols that don't fit. */
+static const char kb_symbols_shift[] = "|~`<>";
 static int kb_shift, kb_sym;
 static const char *kb_enter_label = "Done";
 
@@ -144,11 +147,12 @@ static void kb_layout(void) {
     int kw = (W - 2 * 22 - 9 * KB_GAP) / 10;
     kb_nkeys = 0;
     for (int r = 0; r < 4; r++) {
-        int n = strlen(rows[r]), y = KB_TOP + r * (KB_KEY_H + KB_GAP);
+        const char *row = r == 3 && kb_sym && kb_shift ? kb_symbols_shift : rows[r];
+        int n = strlen(row), y = KB_TOP + r * (KB_KEY_H + KB_GAP);
         int x = (W - (n * kw + (n - 1) * KB_GAP)) / 2;
         if (r == 3) x = 22 + kw * 3 / 2 + KB_GAP;
         for (int i = 0; i < n; i++) {
-            char c = rows[r][i], lab[2] = {c, 0};
+            char c = row[i], lab[2] = {c, 0};
             if (kb_shift && c >= 'a' && c <= 'z') lab[0] = c - 32;
             kb_add(x + i * (kw + KB_GAP), y, kw, (unsigned char)lab[0], lab);
         }
