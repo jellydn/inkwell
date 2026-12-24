@@ -46,10 +46,17 @@ static const char *const TURNS[] = {"Upright", "Turned right", "Turned left"};
 static const struct { const char *name; int mode; } COMIC_VIEWS[] = {{"Panels", 2}, {"Whole page", 0}};
 #define COUNT(a) (int)(sizeof a / sizeof *a)
 #define NEMS COUNT(EMS)
+/* The dictionary card's text size. Its font is a family from fonts, from
+ * DICT_FONT0 on: Inter, then the downloaded ones, as Book's own and Serif
+ * have no file for the card to draw with. */
+static const int DICT_SIZES[] = {26, 30, 34, 38, 44, 52};
+#define DICT_FONT0 2
 
 /* size, turn and comic are what a book gets the first time it opens; after
- * that it keeps its own. size 3 is 30, Books' size before these settings. */
-static struct { int font, spacing, margins, justify, weight, flash, size, turn, comic; } style = {0, 0, 1, 0, 0, 0, 3, 0, 0};
+ * that it keeps its own. size 3 is 30, Books' size before these settings,
+ * and dict_size 1 is 30 in Inter, the card's text before them. */
+static struct { int font, spacing, margins, justify, weight, flash, size, turn, comic, dict_size, dict_font; } style = {
+    0, 0, 1, 0, 0, 0, 3, 0, 0, 1, 0};
 
 /* Adds a font file to a family: the one named, or else the name before the
  * first dash. The style is what follows the dash, so Literata-BoldItalic.ttf
@@ -145,9 +152,9 @@ static void settings_save(void) {
     mkdir(STATE_DIR, 0755);
     FILE *f = save_begin(SETTINGS);
     if (!f) return;
-    fprintf(f, "font %s\nspacing %d\nmargins %d\njustify %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\n",
+    fprintf(f, "font %s\nspacing %d\nmargins %d\njustify %d\nweight %d\nflash %d\nem %d\nturn %d\ncomic %d\ndict_size %d\ndict_font %s\n",
             fonts[style.font].name, style.spacing, style.margins, style.justify, style.weight, FLASHES[style.flash], EMS[style.size], style.turn,
-            COMIC_VIEWS[style.comic].mode);
+            COMIC_VIEWS[style.comic].mode, DICT_SIZES[style.dict_size], fonts[DICT_FONT0 + style.dict_font].name);
     save_end(f, SETTINGS, 0);
 }
 
@@ -171,6 +178,8 @@ static void settings_load(const char *path) {
         else if (!strcmp(line, "em")) { for (int i = 0; i < NEMS; i++) if (EMS[i] == k) style.size = i; }
         else if (!strcmp(line, "turn") && k >= 0 && k < COUNT(TURNS)) style.turn = k;
         else if (!strcmp(line, "comic")) { for (int i = 0; i < COUNT(COMIC_VIEWS); i++) if (COMIC_VIEWS[i].mode == k) style.comic = i; }
+        else if (!strcmp(line, "dict_size")) { for (int i = 0; i < COUNT(DICT_SIZES); i++) if (DICT_SIZES[i] == k) style.dict_size = i; }
+        else if (!strcmp(line, "dict_font")) { for (int i = DICT_FONT0; i < nfonts; i++) if (!strcmp(fonts[i].name, v)) style.dict_font = i - DICT_FONT0; }
     }
     if (f) fclose(f);
     flash_pages = FLASHES[style.flash];

@@ -132,6 +132,19 @@ int main(int argc, char **argv) {
     check(style.font == 0, "a font that is gone keeps the book's own");
     check(FLASHES[style.flash] == 4, "an interval not on the list is ignored");
 
+    check(DICT_SIZES[style.dict_size] == 30 && style.dict_font == 0, "the dictionary card starts at 30 in Inter, as before");
+    f = fopen(conf, "w");
+    fputs("dict_size 44\ndict_font Lora\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(DICT_SIZES[style.dict_size] == 44 && DICT_FONT0 + style.dict_font == family("Lora"), "the card's size and font");
+    f = fopen(conf, "w");
+    fputs("dict_size 31\ndict_font Serif\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(DICT_SIZES[style.dict_size] == 44 && DICT_FONT0 + style.dict_font == family("Lora"),
+          "a card size not on the list, or a font without a file, is ignored");
+
     ink_set(WEIGHTS[2].gamma);
     check(ink[0] == 0 && ink[255] == 255 && ink[128] < 128 && ink[200] < 200, "weight darkens greys, not paper or ink");
 
