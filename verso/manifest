@@ -1,0 +1,13 @@
+inkwell-app 1
+id verso
+name Verso (Inkwell PoC)
+version 0.6.8+pr118
+editions common pw4
+source https://github.com/jellydn/Verso/tree/f4c79ca2917b4724e161b72cd0fe1903fd4d227c
+provenance Verso's scripts/package.sh at that commit (ShaderCompilation/Verso#118 on 0.6.8), unsigned. Pre-release v0.6.8-inkwell-poc on jellydn/Verso.
+needs display Takes the screen and touch while open, and hands them back on exit.
+needs drive Keeps its books index, settings and reading state in /mnt/us/verso.
+owns /mnt/us/verso
+archive c767ba8c96e76a9acb1f571b7d51c4ccfdfbb8b267f74b80e2f0ba345cda37c6 https://github.com/jellydn/Verso/releases/download/v0.6.8-inkwell-poc/verso-0.6.8.zip
+extract verso/ /mnt/us/verso/
+home Verso|book|sh /mnt/us/verso/verso.sh inkwell
