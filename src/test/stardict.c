@@ -191,11 +191,32 @@ static void test_selection(void) {
     check(!strcmp(t, "The ext"), "a short buffer cuts the text");
 }
 
+/* dictionaries.txt: its order first, a "-" turns one off, a name that is
+ * gone is skipped, and a dictionary it does not name comes after, on. */
+static void test_order(void) {
+    definition d[DICT_MAX];
+    FILE *f = fopen(DICT_ORDER, "w");
+    fputs("-Beta\nGone\n", f);
+    fclose(f);
+    dicts_forget();
+    check(dicts_load() == 2 && !strcmp(dicts[0].name, "Beta") && dicts[0].off && !dicts[1].off,
+          "the file's order first, off as marked, an unnamed one after it and on");
+    int n = dict_lookup("run", d, DICT_MAX);
+    check(n == 1 && !strcmp(d[0].dict, "Alpha Dict"), "a dictionary that is off is not looked up");
+    definitions_free(d, n);
+    char buf[200] = "";
+    f = fmemopen(buf, sizeof buf, "w");
+    dicts_order_save(f);
+    fclose(f);
+    check(!strcmp(buf, "-Beta\nAlpha Dict\n"), "saved in order, without the name that is gone");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     dir = argv[1];
     fixtures();
     test_dictionaries();
+    test_order();
     test_selection();
     for (int i = 0; i < ndicts; i++) { free(dicts[i].idx); free(dicts[i].chunk_at); }
     printf("PASS stardict: %u checks\n", checks);

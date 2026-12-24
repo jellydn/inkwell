@@ -19,6 +19,11 @@
 #ifndef DICT_DIRS
 #define DICT_DIRS "/mnt/us/documents/dictionaries", "/mnt/us/koreader/data/dict"
 #endif
+/* The order of the dictionaries, one name a line, with "-" before one that
+ * is off. Others are added after them, on, by name. */
+#ifndef DICT_ORDER
+#define DICT_ORDER "/mnt/us/linux/reader/dictionaries.txt"
+#endif
 #define DICT_MAX 16
 #define WORD_MAX 64
 
@@ -32,6 +37,7 @@ typedef struct {
     int dz, chunks;
     long chunk_len;
     long long *chunk_at;
+    int off, rank; /* off: not looked up; rank: its place in DICT_ORDER */
 } dictionary;
 
 static dictionary dicts[DICT_MAX];
@@ -102,13 +108,41 @@ static void dicts_scan(const char *dir, int depth) {
     if (depth == 0) qsort(dicts, ndicts, sizeof *dicts, dict_cmp);
 }
 
+static int dict_rank_cmp(const void *a, const void *b) { return ((const dictionary *)a)->rank - ((const dictionary *)b)->rank; }
+
+/* Puts the dictionaries in the order of the file at path and turns off the
+ * ones it marks. One it does not name keeps its place by name, after them. */
+static void dicts_order(const char *path) {
+    char line[200];
+    int n = 0;
+    for (int i = 0; i < ndicts; i++) dicts[i].rank = 1000 + i;
+    FILE *f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        int off = line[0] == '-';
+        for (int i = 0; i < ndicts; i++)
+            if (dicts[i].rank >= 1000 && !strcmp(dicts[i].name, line + off)) { dicts[i].rank = n; dicts[i].off = off; }
+        n++;
+    }
+    if (f) fclose(f);
+    qsort(dicts, ndicts, sizeof *dicts, dict_rank_cmp);
+}
+
+/* Writes the order and the on and off of the dictionaries. 0 when it worked. */
+static int dicts_order_save(FILE *f) {
+    for (int i = 0; i < ndicts; i++) fprintf(f, "%s%s\n", dicts[i].off ? "-" : "", dicts[i].name);
+    return ferror(f) ? -1 : 0;
+}
+
 static int dicts_scanned;
 
 /* Finds the dictionaries once. Returns how many there are. */
 static int dicts_load(void) {
     static const char *const dirs[] = {DICT_DIRS};
-    if (!dicts_scanned++)
+    if (!dicts_scanned++) {
         for (int i = 0; i < (int)(sizeof dirs / sizeof *dirs); i++) dicts_scan(dirs[i], 0);
+        dicts_order(DICT_ORDER);
+    }
     return ndicts;
 }
 
@@ -404,6 +438,7 @@ static int dict_lookup(const char *text, definition *out, int max) {
     for (int f = 0; f < nforms && !n; f++)
         for (int i = 0; i < dicts_load() && n < max; i++) {
             long long at;
+            if (dicts[i].off) continue;
             long size;
             definition *def = &out[n];
             if (idx_load(&dicts[i]) || !idx_find(&dicts[i], forms[f], def->head, sizeof def->head, &at, &size)) continue;
