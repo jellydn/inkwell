@@ -135,7 +135,7 @@ Waking by the alarm to update was tested on a Paperwhite 4, with a sleep screen 
 
 ## Updating over Wi-Fi
 
-OTA is available for testing in [v1.8.0-beta.3 (common)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.8.0-beta.3) and [v1.9.0-beta.3 (PW4)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.9.0-beta.3). Install the beta for your model over USB first. PW4 beta.3 has a physical boot report; OTA downloads, rollback and scheduled wake still need testing on hardware.
+OTA is available for testing in [v1.8.0-beta.4 (common)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.8.0-beta.4) and [v1.9.0-beta.4 (PW4)](https://github.com/pragyaangaur/inkwell/releases/tag/v1.9.0-beta.4). Install the beta for your model over USB first. PW4 beta.3 has a physical boot report; OTA downloads, rollback and scheduled wake still need testing on hardware.
 
 In Settings, tap **Software update**, then **Check for updates**. Inkwell asks GitHub for the newest release of its own edition, common or PW4, downloads it, and checks it against the release's `SHA256SUMS` before it keeps anything. The update installs at the next restart. It goes next to the running system, never over it, and the version it replaces stays on the drive as `linux/alpine.img.old`.
 
