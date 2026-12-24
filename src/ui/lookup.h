@@ -3,12 +3,11 @@
  * More shows the rest of a long entry and then the next dictionary's,
  * Look up asks for a word to type, and a tap beside the card closes it.
  * With no dictionary yet, Download fetches WordNet over Wi-Fi.
- * Needs ui.h and stardict.h. */
+ * The text size and font are Card text's, in readerstyle.h.
+ * Needs ui.h, readerstyle.h and stardict.h. */
 #ifndef LOOKUP_H
 #define LOOKUP_H
 
-#define CARD_PX 30
-#define CARD_LINE_H 42
 #define CARD_LINES_MAX 800
 enum { CARD_CLOSED, CARD_TYPE };
 
@@ -111,6 +110,23 @@ static void dict_remove(int k) {
     dict_sh("cd " DOWNLOAD_DIR " && rm -rf \"$1\" && sync", DICT_GET[k].folder, "", "", "", 0);
 }
 
+/* The card's font: Inter, or the regular file of a family in fonts. A
+ * change of file drops its glyphs from the cache, which knows a font only
+ * by its address. */
+static font f_card;
+static char card_file[300];
+static font *card_font(void) {
+    const char *file = style.dict_font ? font_file(&fonts[DICT_FONT0 + style.dict_font], REGULAR) : 0;
+    if (!file) return &f_ui;
+    if (strcmp(card_file, file)) {
+        snprintf(card_file, sizeof card_file, "%s", file);
+        f_card = (font){.file = card_file};
+        for (int i = 0; i < GLYPH_CACHE; i++)
+            if (glyph_cache[i].bm && glyph_cache[i].f == &f_card) stbtt_FreeBitmap(glyph_cache[i].bm, 0), glyph_cache[i].bm = 0;
+    }
+    return &f_card;
+}
+
 typedef struct { const char *start; int len; } card_line;
 static card_line card_lines[CARD_LINES_MAX];
 static int card_nlines;
@@ -132,7 +148,9 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
     int h = view_h * 45 / 100, x = 24, w = W - 48, y = at_top ? 24 : view_h - h - 24;
     const rect card = {x, y, w + 8, h + 10}; /* with its shadow */
     const rect type_b = {x + 30, y + h - 110, 240, 84}, more_b = {x + w - 270, y + h - 110, 240, 84};
-    int body_y = y + 124, per = (type_b.y - 12 - body_y) / CARD_LINE_H, more = 0, downloading = 0;
+    font *body_f = card_font();
+    int px = DICT_SIZES[style.dict_size], line_h = px * 7 / 5; /* 30 and 42 before Card text */
+    int body_y = y + 124, per = (type_b.y - 12 - body_y) / line_h, more = 0, downloading = 0;
     const char *none = dicts_load() ? "This word is not in your dictionaries."
                                     : "No dictionaries yet. Tap Download for WordNet, an English dictionary (10 MB, over "
                                       "Wi-Fi), or copy a StarDict dictionary (its .ifo, .idx and .dict or .dict.dz files) "
@@ -140,7 +158,7 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
     for (int layout = 1;; ) {
         if (layout) {
             card_nlines = 0;
-            text_wrap(&f_ui, CARD_PX, ndefs ? defs[shown].text : none, w - 72, card_add_line, 0);
+            text_wrap(body_f, px, ndefs ? defs[shown].text : none, w - 72, card_add_line, 0);
             layout = 0;
         }
         int can_download = !dicts_load() && !downloading;
@@ -160,7 +178,7 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
         fill(x + 36, y + 104, w - 72, 2, 0xB0);
         for (int i = 0; i < per && top + i < card_nlines; i++) {
             snprintf(line, sizeof line, "%.*s", card_lines[top + i].len, card_lines[top + i].start);
-            text(&f_ui, CARD_PX, x + 36, body_y + i * CARD_LINE_H, line, BLACK);
+            text(body_f, px, x + 36, body_y + i * line_h, line, BLACK);
         }
         pill(type_b, "Look up", 0);
         if (more) pill(more_b, can_download ? "Download" : "More", 0);

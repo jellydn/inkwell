@@ -417,8 +417,9 @@ static font f_chess = {.file = "DejaVuSans-Chess.ttf"}; /* only the twelve chess
  * draws with and the page cache shares them between apps. */
 static font *use(font *f) {
     if (f->loaded) return f;
-    char path[160];
-    snprintf(path, sizeof path, FONT_DIR "%s", f->file);
+    char path[320]; /* a full path, as for Books' downloaded fonts, or one in FONT_DIR */
+    if (f->file[0] == '/') snprintf(path, sizeof path, "%s", f->file);
+    else snprintf(path, sizeof path, FONT_DIR "%s", f->file);
     int fd = open(path, O_RDONLY);
     struct stat st;
     if (fd >= 0 && fstat(fd, &st) == 0) {

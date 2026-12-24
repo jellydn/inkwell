@@ -893,6 +893,8 @@ static void setting_text(const setting *s, char *out, int n) {
     else if (s->value == &style.weight) snprintf(out, n, "%s", WEIGHTS[v].name);
     else if (s->value == &bk.turn || s->value == &style.turn) snprintf(out, n, "%s", TURNS[v]);
     else if (s->value == &style.comic) snprintf(out, n, "%s", COMIC_VIEWS[v].name);
+    else if (s->value == &style.dict_size) snprintf(out, n, "%d", DICT_SIZES[v]);
+    else if (s->value == &style.dict_font) snprintf(out, n, "%s", fonts[DICT_FONT0 + v].name);
     else if (s->value == &style.flash) {
         int saved = flash_pages, every;
         flash_pages = FLASHES[v];
@@ -1123,13 +1125,16 @@ static int font_get(const char *family) {
     return 0;
 }
 
-/* Scans the fonts again and keeps the chosen one, by name. */
+/* Scans the fonts again and keeps the chosen ones, the book's and the
+ * dictionary card's, by name. */
 static void fonts_rescan(void) {
-    char was[64];
+    char was[64], dict_was[64];
     snprintf(was, sizeof was, "%s", fonts[style.font].name);
+    snprintf(dict_was, sizeof dict_was, "%s", fonts[DICT_FONT0 + style.dict_font].name);
     font_families_scan(READER_FONTS);
-    style.font = 0;
+    style.font = style.dict_font = 0;
     for (int i = 0; i < nfonts; i++) if (!strcmp(fonts[i].name, was)) style.font = i;
+    for (int i = DICT_FONT0; i < nfonts; i++) if (!strcmp(fonts[i].name, dict_was)) style.dict_font = i - DICT_FONT0;
 }
 
 /* The fonts to download, each marked as on the Kindle or not. Tapping one
@@ -1201,11 +1206,13 @@ static void get_dicts(void) {
 
 /* The dictionaries, in the order a lookup shows them, each with On or Off
  * and Up and Down to move it. Every change is saved to DICT_ORDER. Get
- * more opens the dictionaries to download. */
+ * more opens the dictionaries to download, and Card text the card's text
+ * size and font. */
 static void dict_settings(void) {
     int n = dicts_load(), per = (H - LIST_Y - 260) / ROW_H, top = 0, first = 1, dirty0 = -1, dirty1 = -1;
     const rect prev_b = {MARGIN, H - 120, 220, 90}, next_b = {W - MARGIN - 220, H - 120, 220, 90};
-    const rect get_b = {MARGIN, H - 240, W - 2 * MARGIN, 100};
+    const rect get_b = {MARGIN, H - 240, (W - 2 * MARGIN - 30) / 2, 100};
+    const rect card_b = {MARGIN + get_b.w + 30, H - 240, get_b.w, 100};
     for (;;) {
         header("Dictionaries");
         if (!n) text(&f_ui, 32, MARGIN, LIST_Y + 40, "No dictionaries yet. Tap Get dictionaries.", 0x50);
@@ -1226,6 +1233,7 @@ static void dict_settings(void) {
         if (top > 0) pill(prev_b, "Previous", 0);
         if (top + per < n) pill(next_b, "Next", 0);
         pill(get_b, "Get dictionaries", 0);
+        pill(card_b, "Card text", 0);
         /* A new screen or page flashes, or the last one ghosts. A tap redraws
          * only its rows: one for On or Off, two for a move. */
         if (first || dirty0 < 0) flip_flash();
@@ -1244,6 +1252,13 @@ static void dict_settings(void) {
             if (hit(back_btn, e.x, e.y)) return;
             if (top > 0 && hit(prev_b, e.x, e.y)) { top -= per; break; }
             if (top + per < n && hit(next_b, e.x, e.y)) { top += per; break; }
+            if (hit(card_b, e.x, e.y)) {
+                setting rows[] = {{"Text size", &style.dict_size, COUNT(DICT_SIZES)},
+                                  {"Font", &style.dict_font, nfonts - DICT_FONT0}};
+                edit_settings("Card text", rows, 2, "How a word's entry looks when you look it up.", 0, 0);
+                settings_save();
+                break;
+            }
             if (hit(get_b, e.x, e.y)) {
                 get_dicts();
                 n = dicts_load();
