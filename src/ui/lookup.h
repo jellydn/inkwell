@@ -1,7 +1,8 @@
 /* lookup.h: the dictionary card in Books. It lies over the top or the
  * bottom of the page and shows the word, the dictionary and the entry.
  * More shows the rest of a long entry and then the next dictionary's,
- * Look up asks for a word to type, and a tap beside the card closes it.
+ * Look up asks for a word to type, a finger held on a word in the entry
+ * looks that word up in the same card, and a tap beside the card closes it.
  * With no dictionary yet, Download fetches WordNet over Wi-Fi.
  * The text size and font are Card text's, in readerstyle.h.
  * Needs ui.h, readerstyle.h and stardict.h. */
@@ -9,6 +10,7 @@
 #define LOOKUP_H
 
 #define CARD_LINES_MAX 800
+#define HOLD_MS 500 /* how long a finger rests on a word to look it up, on the page or the card */
 enum { CARD_CLOSED, CARD_TYPE };
 
 /* Free StarDict dictionaries Books can download, from KOReader's list
@@ -136,12 +138,33 @@ static void card_add_line(const char *line, int n, void *ctx) {
     if (card_nlines < CARD_LINES_MAX) card_lines[card_nlines++] = (card_line){line, n};
 }
 
+/* The word in line under dx, the distance from the line's left edge, as a
+ * dictionary writes it, or "" for none. Words are what the spaces split. */
+static void card_word_at(font *f, int px, const char *line, int dx, char *out, int n) {
+    char part[400];
+    out[0] = 0;
+    for (int s = 0, e; line[s]; s = e) {
+        while (line[s] == ' ') s++;
+        for (e = s; line[e] && line[e] != ' '; e++) {}
+        if (e == s) break;
+        snprintf(part, sizeof part, "%.*s", s, line);
+        int x0 = text_width(f, px, part);
+        snprintf(part, sizeof part, "%.*s", e, line);
+        if (dx >= x0 - 8 && dx < text_width(f, px, part) + 8) {
+            snprintf(part, sizeof part, "%.*s", e - s, line + s);
+            dict_clean_word(part, out, n);
+            return;
+        }
+    }
+}
+
 /* Shows the entries for word in a card at the top or bottom of the page,
  * which is view_h high, and waits. whole refreshes the whole screen with
  * the card, for when the page under it is not on the screen yet. Returns
  * CARD_TYPE when Look up is tapped, CARD_CLOSED when the card is closed;
- * the caller draws the page again. */
-static int lookup_card(const char *word, int at_top, int view_h, int whole) {
+ * the caller draws the page again. A word held in the entry takes word's
+ * place, which is WORD_MAX long, so Look up starts from it. */
+static int lookup_card(char *word, int at_top, int view_h, int whole) {
     definition defs[DICT_MAX];
     char title[WORD_MAX * 2], line[400];
     int ndefs = dict_lookup(word, defs, DICT_MAX), shown = 0, top = 0;
@@ -197,6 +220,26 @@ static int lookup_card(const char *word, int at_top, int view_h, int whole) {
         for (int redraw = 0; !redraw;) {
             event e = input_wait(-1);
             if (e.type == EV_POWER) { sleep_now(); continue; }
+            if (e.type == EV_DOWN && ndefs && e.y >= body_y && e.y < body_y + per * line_h && hit(card, e.x, e.y)) {
+                event next = input_wait(HOLD_MS);
+                int li = top + (e.y - body_y) / line_h;
+                char held[WORD_MAX] = "";
+                if (next.type == EV_NONE && li < card_nlines) {
+                    snprintf(line, sizeof line, "%.*s", card_lines[li].len, card_lines[li].start);
+                    card_word_at(body_f, px, line, e.x - x - 36, held, sizeof held);
+                }
+                if (!held[0]) { /* a tap on the entry, which does nothing, or no word there */
+                    if (next.type == EV_POWER) sleep_now();
+                    continue;
+                }
+                while (next.type != EV_TAP) next = input_wait(-1); /* the finger lifts */
+                definitions_free(defs, ndefs);
+                snprintf(word, WORD_MAX, "%s", held);
+                ndefs = dict_lookup(word, defs, DICT_MAX);
+                shown = top = 0;
+                layout = redraw = 1;
+                continue;
+            }
             if (e.type == EV_DOWN) {
                 if (hit(type_b, e.x, e.y)) press_on(type_b);
                 else if (more && hit(more_b, e.x, e.y)) press_on(more_b);
