@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     check(ends(font_file(&fonts[family("Gentium")], REGULAR), "/Gentium.TTF"), "a file without a dash is regular");
     check(!font_file(&fonts[1], REGULAR), "Serif has no file");
 
-    check(!css()[0], "the defaults add no CSS");
+    check(!strcmp(css(), "@page { margin: 60px 60px !important; }\n"), "the defaults add only the Normal margins, in pixels");
     style.font = family("Literata");
     style.spacing = 3;
     style.margins = 0;
@@ -89,7 +89,11 @@ int main(int argc, char **argv) {
     check(strstr(c, "* { font-family: inkwell-text !important; }") != 0, "the font replaces the book's");
     check(strstr(c, "pre, code, tt, kbd, samp { font-family: monospace !important; }") != 0, "code stays monospace");
     check(strstr(c, "line-height: 1.6 !important") != 0, "line spacing");
-    check(strstr(c, "@page { margin: 1.5em 1em !important; }") != 0, "narrow margins");
+    check(strstr(c, "@page { margin: 36px 30px !important; }") != 0, "narrow margins");
+    check(!strstr(c, "text-align"), "Book's own alignment adds no rule");
+    style.justify = 1;
+    check(strstr(css(), "p { text-align: justify !important; }") != 0, "Justify On overrides the book");
+    style.justify = 0;
     style.font = 1;
     c = css();
     check(!strstr(c, "@font-face") && strstr(c, "font-family: serif !important"), "Serif uses MuPDF's own");
@@ -97,15 +101,28 @@ int main(int argc, char **argv) {
     char conf[600];
     snprintf(conf, sizeof conf, "%s/settings.txt", dir);
     FILE *f = fopen(conf, "w");
-    fputs("font Literata\nspacing 9\nmargins 2\nweight 1\nflash 4\nbogus\n", f);
+    fputs("font Literata\nspacing 9\nmargins 2\njustify 1\nweight 1\nflash 4\nbogus\n", f);
     fclose(f);
     style.font = style.spacing = style.weight = style.flash = 0;
     style.margins = 1;
     settings_load(conf);
     check(style.font == family("Literata"), "the font by name");
     check(style.spacing == 0, "a value out of range keeps the default");
-    check(style.margins == 2 && style.weight == 1, "margins and weight");
+    check(style.margins == 2 && style.justify == 1 && style.weight == 1, "margins, justify and weight");
     check(FLASHES[style.flash] == 4 && flash_pages == 4 && flash_every() == 4, "the page flash overrides display.conf");
+    check(EMS[style.size] == 30 && style.turn == 0 && COMIC_VIEWS[style.comic].mode == 2,
+          "an older file without em, turn or comic starts books as before: 30, upright, Panels");
+
+    f = fopen(conf, "w");
+    fputs("em 38\nturn 2\ncomic 0\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(EMS[style.size] == 38 && style.turn == 2 && COMIC_VIEWS[style.comic].mode == 0, "new books' size, orientation, view");
+    f = fopen(conf, "w");
+    fputs("em 31\nturn 3\ncomic 1\n", f);
+    fclose(f);
+    settings_load(conf);
+    check(EMS[style.size] == 38 && style.turn == 2 && style.comic == 1, "a size, orientation or view not on the list is ignored");
 
     f = fopen(conf, "w");
     fputs("font Gone\nflash 5\n", f);
