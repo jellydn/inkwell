@@ -16,7 +16,6 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 
-#define HELPER "/usr/local/bin/usb-hid"
 #define FFS "/dev/ffs-hid"
 #define UDC_FILE "/sys/kernel/config/usb_gadget/inkwell-hid/UDC"
 
@@ -126,8 +125,19 @@ static void ep0_loop(int ep0, int out) {
 static int ep0 = -1, ep1 = -1, link_fd = -1, link_state = LINK_NONE;
 static pid_t ep0_child;
 
-/* Runs usb-hid with one argument and waits for it. */
+/* Runs usb-hid, which sits beside this program, in /usr/local/bin in the
+ * image or in the app's own folder from a catalog, with one argument, and
+ * waits for it. */
 static int helper(const char *arg) {
+    static char path[300];
+    if (!path[0]) {
+        ssize_t n = readlink("/proc/self/exe", path, sizeof path - 16);
+        if (n <= 0) return -1;
+        path[n] = 0;
+        char *slash = strrchr(path, '/');
+        if (!slash) return -1;
+        strcpy(slash + 1, "usb-hid");
+    }
     pid_t pid = fork();
     if (pid == 0) {
         int null = open("/dev/null", O_RDWR);
@@ -136,7 +146,7 @@ static int helper(const char *arg) {
         sigset_t none; /* on_signal blocks them all, and udhcpd would keep that */
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, 0);
-        execl(HELPER, "usb-hid", arg, (char *)0);
+        execl(path, "usb-hid", arg, (char *)0);
         _exit(127);
     }
     int st = 0;
