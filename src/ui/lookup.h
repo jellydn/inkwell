@@ -117,12 +117,17 @@ static font f_card;
 static char card_file[300];
 static font *card_font(void) {
     const char *file = style.dict_font ? font_file(&fonts[DICT_FONT0 + style.dict_font], REGULAR) : 0;
-    if (!file) return &f_ui;
+    if (!file) {
+        if (card_file[0]) {
+            font_release(&f_card);
+            card_file[0] = 0;
+        }
+        return &f_ui;
+    }
     if (strcmp(card_file, file)) {
+        font_release(&f_card);
         snprintf(card_file, sizeof card_file, "%s", file);
         f_card = (font){.file = card_file};
-        for (int i = 0; i < GLYPH_CACHE; i++)
-            if (glyph_cache[i].bm && glyph_cache[i].f == &f_card) stbtt_FreeBitmap(glyph_cache[i].bm, 0), glyph_cache[i].bm = 0;
     }
     return &f_card;
 }

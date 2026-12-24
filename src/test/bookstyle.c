@@ -145,6 +145,15 @@ int main(int argc, char **argv) {
     check(DICT_SIZES[style.dict_size] == 44 && DICT_FONT0 + style.dict_font == family("Lora"),
           "a card size not on the list, or a font without a file, is ignored");
 
+    if (argc > 2) {
+        font face = {.file = argv[2]};
+        check(use(&face)->loaded && face.mapped_size > 0, "absolute font path is mapped");
+        const glyph *g = glyph_get(&face, 38, 'A');
+        check(g->bm && g->f == &face, "card glyph is cached");
+        font_release(&face);
+        check(!face.loaded && !face.mapped_size && !g->bm, "releasing a font discards its mapping and glyphs");
+    }
+
     ink_set(WEIGHTS[2].gamma);
     check(ink[0] == 0 && ink[255] == 255 && ink[128] < 128 && ink[200] < 200, "weight darkens greys, not paper or ink");
 

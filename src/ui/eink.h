@@ -395,7 +395,7 @@ static void unsnap(snapshot *s) {
 
 /* ---- text ----------------------------------------------------------------- */
 
-typedef struct { stbtt_fontinfo info; const char *file; int loaded; } font;
+typedef struct { stbtt_fontinfo info; const char *file; int loaded; size_t mapped_size; } font;
 
 /* The Inkwell type set. Inter for the interface, Cormorant Garamond for
  * display, Caveat for handwriting, JetBrains Mono for editing and the
@@ -422,12 +422,21 @@ static font *use(font *f) {
     else snprintf(path, sizeof path, FONT_DIR "%s", f->file);
     int fd = open(path, O_RDONLY);
     struct stat st;
-    if (fd >= 0 && fstat(fd, &st) == 0) {
+    if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size >= 12) {
         void *m = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        if (m != MAP_FAILED && stbtt_InitFont(&f->info, m, 0)) f->loaded = 1;
+        if (m != MAP_FAILED) {
+            if (stbtt_InitFont(&f->info, m, 0)) {
+                f->loaded = 1;
+                f->mapped_size = st.st_size;
+            } else munmap(m, st.st_size);
+        }
     }
     if (fd >= 0) close(fd);
-    if (!f->loaded && f != &f_ui) { fprintf(stderr, "no font %s, using Inter\n", path); *f = *use(&f_ui); }
+    if (!f->loaded && f != &f_ui) {
+        fprintf(stderr, "no font %s, using Inter\n", path);
+        *f = *use(&f_ui);
+        f->mapped_size = 0; /* the shared Inter mapping belongs to f_ui */
+    }
     return f;
 }
 static int fonts_load(void) { return use(&f_ui)->loaded ? 0 : -1; }
@@ -447,6 +456,18 @@ static int utf8_next(const char **s) {
 typedef struct { const font *f; int px, c, w, h, ox, oy, adv; unsigned char *bm; } glyph;
 #define GLYPH_CACHE 2048
 static glyph glyph_cache[GLYPH_CACHE];
+
+/* Retire a replaceable font and its cached glyphs before reusing its address. */
+static void font_release(font *f) {
+    for (int i = 0; i < GLYPH_CACHE; i++) {
+        if (glyph_cache[i].bm && glyph_cache[i].f == f) {
+            stbtt_FreeBitmap(glyph_cache[i].bm, 0);
+            glyph_cache[i].bm = 0;
+        }
+    }
+    if (f->mapped_size) munmap(f->info.data, f->mapped_size);
+    *f = (font){0};
+}
 
 static const glyph *glyph_get(font *f, int px, int c) {
     use(f);
