@@ -6,3 +6,5 @@
 /etc/own/name
 /etc/dropbear
 /root
+/usr/local/apps
+/etc/own/installed
