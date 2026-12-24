@@ -1065,7 +1065,7 @@ static const char *const FONT_GET[] = {"Literata", "Bitter", "Lora", "Merriweath
 static int curl_get(const char *url, const char *out) {
     pid_t p = fork();
     if (p == 0) {
-        execlp("curl", "curl", "-sfL", "--max-time", "60", "-A", "Mozilla/4.0", "-o", out, url, (char *)0);
+        execlp("curl", "curl", "-sfL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "60", "-A", "Mozilla/4.0", "-o", out, "--", url, (char *)0);
         _exit(127);
     }
     int st;
@@ -1106,7 +1106,7 @@ static int font_get(const char *family) {
     snprintf(dir, sizeof dir, READER_FONTS "/%s", family);
     mkdir(READER_FONTS, 0755);
     dir_remove(part);
-    mkdir(part, 0755);
+    if (mkdir(part, 0755)) return -1;
     for (char *b = strstr(css, "@font-face"); b; b = strstr(b + 1, "@font-face")) {
         char *end = strchr(b, '}'), *it = strstr(b, "font-style: italic"), *w = strstr(b, "font-weight: "), *u = strstr(b, "url(");
         if (!end || !u || u > end) continue;
@@ -1114,10 +1114,11 @@ static int font_get(const char *family) {
         char furl[300], file[400];
         snprintf(furl, sizeof furl, "%.*s", (int)strcspn(u + 4, ")"), u + 4);
         snprintf(file, sizeof file, "%s/%s-%s.ttf", part, name, style_file[slot]);
-        if (curl_get(furl, file)) { got = 0; break; }
-        got++;
+        if (strncmp(furl, "https://fonts.gstatic.com/", strlen("https://fonts.gstatic.com/")) || curl_get(furl, file)) { got = 0; break; }
+        got |= 1 << slot;
     }
-    if (!got || rename(part, dir)) { dir_remove(part); return -1; }
+    input_drain();
+    if (got != 15 || access(dir, F_OK) == 0 || rename(part, dir)) { dir_remove(part); return -1; }
     sync();
     return 0;
 }

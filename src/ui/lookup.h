@@ -89,10 +89,14 @@ static int dict_sh(const char *script, const char *a, const char *b, const char 
 static int dict_download(int k, const char *size) {
     static const char script[] =
         "mkdir -p " DOWNLOAD_DIR " && cd " DOWNLOAD_DIR " && rm -rf .get && mkdir .get && cd .get && "
-        "curl -sfL --max-time 600 -o part \"$1\" && echo \"$2  part\" | sha256sum -c - && "
-        "case \"$1\" in *.zip) unzip -q part ;; *) tar -xzf part ;; esac && "
+        "curl -sfL --proto =https --proto-redir =https --max-time 600 -o part \"$1\" && echo \"$2  part\" | sha256sum -c - && "
+        "python3 -c 'import tarfile, zipfile; "
+        "z=zipfile.ZipFile(\"part\") if zipfile.is_zipfile(\"part\") else None; "
+        "t=None if z else tarfile.open(\"part\"); "
+        "assert z or all(m.isfile() or m.isdir() for m in t.getmembers()); "
+        "z.extractall() if z else t.extractall(filter=\"data\")' && "
         "[ -d \"$3\" ] && sed -i \"s/^bookname=.*/bookname=$4/\" \"$3\"/*.ifo && "
-        "rm -rf \"../$3\" && mv \"$3\" ..; s=$?; cd .. && rm -rf .get; sync; exit $s";
+        "[ ! -e \"../$3\" ] && mv \"$3\" ..; s=$?; cd .. && rm -rf .get; sync; exit $s";
     return dict_sh(script, DICT_GET[k].url, DICT_GET[k].sha256, DICT_GET[k].folder, DICT_GET[k].name, size);
 }
 
