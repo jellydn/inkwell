@@ -109,22 +109,31 @@ fi
 # Stops everything in our system and fully lets go of alpine.img. Fails if the
 # image is still open anywhere.
 release() {
-    for p in /proc/[0-9]*; do
-        [ "$(readlink "$p/root")" = "$R" ] && kill -9 "${p#/proc/}" 2>/dev/null
+    # A daemon or loop may take a moment to exit on the first shutdown.
+    # Never detach a backing loop while any mount inside the image remains.
+    for attempt in 1 2 3 4 5; do
+        for p in /proc/[0-9]*; do
+            [ "$(readlink "$p/root")" = "$R" ] && kill -9 "${p#/proc/}" 2>/dev/null
+        done
+        sleep 1
+        sync
+        for m in $(awk -v r="$R/" 'index($2, r) == 1 {print $2}' /proc/mounts | sort -r); do umount "$m"; done
+        if ! awk -v r="$R/" 'index($2, r) == 1 {found=1} END {exit !found}' /proc/mounts; then
+            mounted $R && umount -d $R
+        fi
+        if mounted $R || awk -v r="$R/" 'index($2, r) == 1 {found=1} END {exit !found}' /proc/mounts; then
+            continue
+        fi
+        for b in /sys/block/loop*/loop/backing_file; do
+            grep -q alpine.img "$b" 2>/dev/null && losetup -d "/dev/loop/$(basename "$(dirname "$(dirname "$b")")" | sed 's/loop//')"
+        done
+        sync
+        if ! grep -qs alpine.img /sys/block/loop*/loop/backing_file; then return 0; fi
     done
-    sleep 1
-    sync
-    # Everything mounted inside the image, deepest first (own-init adds /tmp and /run).
-    for m in $(awk -v r="$R/" 'index($2, r) == 1 {print $2}' /proc/mounts | sort -r); do umount "$m"; done
-    mounted $R && umount -d $R
-    for b in /sys/block/loop*/loop/backing_file; do
-        grep -q alpine.img "$b" 2>/dev/null && losetup -d "/dev/loop/$(basename "$(dirname "$(dirname "$b")")" | sed 's/loop//')"
-    done
-    sync
-    if mounted $R || grep -qs alpine.img /sys/block/loop*/loop/backing_file; then
-        echo "alpine.img is still in use"
-        return 1
-    fi
+    echo "alpine.img is still in use after five release attempts"
+    awk -v r="$R" '$2 == r || index($2, r "/") == 1 {print}' /proc/mounts
+    grep -H 'alpine.img' /sys/block/loop*/loop/backing_file 2>/dev/null
+    return 1
 }
 
 rearm() { [ -f "$D/BOOT_OWN.trying" ] && mv "$D/BOOT_OWN.trying" "$D/BOOT_OWN"; }
