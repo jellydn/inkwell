@@ -35,7 +35,8 @@ tar -xpzf "$A"/alpine-minirootfs-3.24.2-armv7.tar.gz -C "$S"
 # it runs. They stay out of /root, which is the owner's and moves to the next
 # version with an update (inkwell-update carry).
 mkdir -p "$S/usr/local/share/inkwell/pkgs"
-for rp in $(python3 tools/apkdeps.py downloads/APKINDEX.main,downloads/APKINDEX.community $PKGS); do
+packages=$(python3 tools/apkdeps.py --installed "$S/lib/apk/db/installed" downloads/APKINDEX.main,downloads/APKINDEX.community $PKGS)
+for rp in $packages; do
     p=${rp#*/}
     if [ ! -f "$A/$p.apk" ]; then
         curl -sf --retry 3 -o "$A/$p.apk.part" "$MIRROR/${rp%%/*}/armv7/$p.apk"
@@ -44,6 +45,12 @@ for rp in $(python3 tools/apkdeps.py downloads/APKINDEX.main,downloads/APKINDEX.
     cp "$A/$p.apk" "$S/usr/local/share/inkwell/pkgs/"
     tar -xpzf "$A/$p.apk" -C "$S" --exclude '.SIGN*' --exclude '.PKGINFO' --exclude '.pre-*' --exclude '.post-*' --exclude '.trigger'
 done
+
+# Verify the exact offline transaction with apk itself when building in
+# Alpine (CI). This catches a stale minirootfs or index before packaging.
+if command -v apk >/dev/null 2>&1; then
+    apk --root "$PWD/$S" --arch armv7 --no-network --simulate add "$PWD/$S/usr/local/share/inkwell/pkgs/"*.apk
+fi
 
 cp -R src/rootfs/. "$S/" # "dir/." copies the contents with both BSD and GNU cp
 if [ "$RELEASE_TARGET" = pw4 ]; then touch "$S/etc/own/pw4-release"; fi

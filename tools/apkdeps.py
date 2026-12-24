@@ -4,11 +4,14 @@ skipping what the minirootfs already has. Prints one repo/name-version per
 line, where repo comes from the index's file name (APKINDEX.main gives main).
 Several indexes go in one argument, separated by commas. With --exact it
 prints only the packages named, without dependencies.
-Usage: apkdeps.py [--exact] APKINDEX[,APKINDEX...] package..."""
+Usage: apkdeps.py [--exact | --installed PATH] APKINDEX[,APKINDEX...] package..."""
 import sys
 args = sys.argv[1:]
 exact = args[:1] == ['--exact']
 if exact: args = args[1:]
+installed_path = None
+if args[:1] == ['--installed']:
+    installed_path, args = args[1], args[2:]
 idx, wanted = args[0], args[1:]
 pkgs, provides = {}, {}
 for path in idx.split(','):
@@ -25,6 +28,22 @@ for path in idx.split(','):
         for p in f.get('p', '').split():
             provides.setdefault(p.split('=')[0], f['P'])
 base = set('alpine-baselayout alpine-baselayout-data alpine-keys alpine-release apk-tools busybox busybox-binsh ca-certificates-bundle libapk libcrypto3 libssl3 musl musl-utils scanelf ssl_client zlib'.split())
+# A point-release minirootfs can lag the branch's package index. Only skip
+# installed packages whose versions match the index; include upgrades to
+# the installed base (including reverse exact-version constraints, such as
+# busybox-binsh -> busybox) alongside the requested dependencies.
+upgrades = []
+if installed_path:
+    installed = {}
+    for block in open(installed_path).read().split('\n\n'):
+        f = {}
+        for line in block.splitlines():
+            if len(line) > 2 and line[1] == ':':
+                f.setdefault(line[0], line[2:])
+        if 'P' in f and 'V' in f:
+            installed[f['P']] = f['V']
+    base = {p for p, v in installed.items() if p not in pkgs or pkgs[p]['V'] == v}
+    upgrades = sorted(p for p in installed if p in pkgs and p not in base)
 seen, out = set(base), []
 def add(name):
     name = name.split('=')[0].split('>')[0].split('<')[0].split('~')[0]
@@ -37,5 +56,5 @@ def add(name):
 if exact:
     for w in wanted: out.append(pkgs[w]['repo'] + '/' + w + '-' + pkgs[w]['V'])
 else:
-    for w in wanted: add(w)
+    for w in upgrades + wanted: add(w)
 print('\n'.join(out))
