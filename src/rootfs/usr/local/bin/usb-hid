@@ -3,33 +3,81 @@
 # gadget driver, so the app speaks HID itself through FunctionFS, and this
 # helper swaps USB networking (g_ether) for that gadget and back. Only the
 # PW4's kernel (4.1) has configfs gadgets.
-#   prepare  unload g_ether, make the gadget, mount FunctionFS on $FFS
+#   prepare  save the USB networking setup, unload g_ether, make the
+#            gadget, mount FunctionFS on $FFS; on a failure, undo it all
 #   bind     attach the gadget to the port, once the app wrote its descriptors
-#   stop     remove the gadget and bring USB networking back as own-init does
+#   stop     remove the gadget and bring back the saved USB networking
 # Usage: usb-hid prepare | bind | stop
 G=/sys/kernel/config/usb_gadget/inkwell-hid
 FFS=/dev/ffs-hid
 UDC=ci_hdrc.0
+# What USB networking was before prepare, for stop. In /run, so a reboot,
+# which sets it up again from scratch, forgets it.
+SAVED=/run/usb-hid.saved
 # The gadget modules live in the stock root, as they do for own-init.
 stock_modprobe() { chroot /proc/1/root modprobe "$@"; }
 
-prepare() {
-    [ -e /sys/class/udc/$UDC ] || { echo "no $UDC" >&2; exit 1; }
-    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || exit 1
-    stock_modprobe usb_f_fs || exit 1
-    lsmod | grep -q '^g_ether ' && { rmmod g_ether || exit 1; }
-    mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ffs.hid || exit 1
-    echo 0x1d6b > $G/idVendor # Linux Foundation, multifunction composite gadget
-    echo 0x0104 > $G/idProduct
-    echo Inkwell > $G/strings/0x409/manufacturer
-    echo "Inkwell Touchpad" > $G/strings/0x409/product
-    echo HID > $G/configs/c.1/strings/0x409/configuration
-    echo 100 > $G/configs/c.1/MaxPower
-    [ -e $G/configs/c.1/ffs.hid ] || ln -s $G/functions/ffs.hid $G/configs/c.1/
-    mkdir -p $FFS
-    mountpoint -q $FFS || mount -t functionfs hid $FFS
+# Writes the g_ether parameters the stock boot loaded it with, usb0's
+# MAC, address and netmask, and udhcpd's command line, as shell lines.
+save() {
+    lsmod | grep -q '^g_ether ' || { : > $SAVED; return; }
+    {
+        args=
+        for p in /sys/module/g_ether/parameters/*; do
+            v=$(cat "$p" 2>/dev/null)
+            case "$v" in '' | '(null)' | 0) continue ;; esac
+            args="$args ${p##*/}=$v"
+        done
+        # Keeping the Kindle's MAC keeps it the same network device for the
+        # computer; g_ether picks a new random one on each load.
+        mac=$(cat /sys/class/net/usb0/address 2>/dev/null)
+        [ -n "$mac" ] && case "$args" in *dev_addr=*) ;; *) args="$args dev_addr=$mac" ;; esac
+        echo "ETHER_ARGS='${args# }'"
+        set -- $(ifconfig usb0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*Mask:\([0-9.]*\).*/\1 \2/p')
+        echo "USB0_ADDR='$1' USB0_MASK='$2'"
+        for pid in $(pidof udhcpd); do
+            cmd=$(tr '\0' ' ' < /proc/$pid/cmdline)
+            case "$cmd" in *usb0* | */etc/own/udhcpd.conf*) echo "UDHCPD='${cmd% }'"; break ;; esac
+        done
+    } > $SAVED.new && mv $SAVED.new $SAVED
 }
 
+prepare() {
+    [ -e /sys/class/udc/$UDC ] || { echo "no $UDC" >&2; return 1; }
+    # A Touchpad that was killed before its stop leaves the gadget and the
+    # saved setup; put USB networking back first, so it is what gets saved.
+    [ -f $SAVED ] && { stop || return 1; }
+    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || return 1
+    stock_modprobe usb_f_fs || return 1
+    save || return 1
+    if lsmod | grep -q '^g_ether '; then rmmod g_ether || return 1; fi
+    mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ffs.hid || return 1
+    echo 0x1d6b > $G/idVendor || return 1 # Linux Foundation, multifunction composite gadget
+    echo 0x0104 > $G/idProduct || return 1
+    echo Inkwell > $G/strings/0x409/manufacturer || return 1
+    echo "Inkwell Touchpad" > $G/strings/0x409/product || return 1
+    echo HID > $G/configs/c.1/strings/0x409/configuration || return 1
+    echo 100 > $G/configs/c.1/MaxPower || return 1
+    [ -e $G/configs/c.1/ffs.hid ] || ln -s $G/functions/ffs.hid $G/configs/c.1/ || return 1
+    mkdir -p $FFS || return 1
+    mountpoint -q $FFS || mount -t functionfs hid $FFS || return 1
+}
+
+# Loads g_ether until usb0 is there. When FunctionFS closes, the gadget
+# lets go of the port a moment after the UDC is cleared; a g_ether loaded
+# before that waits for a port it never gets, with no usb0.
+load_ether() {
+    for _ in 1 2 3 4 5; do
+        lsmod | grep -q '^g_ether ' || stock_modprobe g_ether $ETHER_ARGS || return 1
+        [ -e /sys/class/net/usb0 ] && return 0
+        sleep 1
+        [ -e /sys/class/net/usb0 ] && return 0
+        rmmod g_ether || return 1
+    done
+    return 1
+}
+
+# Safe to run more than once, and after a prepare that stopped half way.
 stop() {
     [ -e $G/UDC ] && echo "" > $G/UDC 2>/dev/null
     mountpoint -q $FFS && umount $FFS
@@ -37,16 +85,23 @@ stop() {
         rm -f $G/configs/c.1/ffs.hid
         rmdir $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/ffs.hid $G/strings/0x409 $G
     fi
-    lsmod | grep -q '^g_ether ' && return 0
-    stock_modprobe g_ether || return 1
-    ifconfig usb0 192.168.15.244 netmask 255.255.255.0 up
-    killall udhcpd 2>/dev/null
-    touch /run/udhcpd.leases
-    udhcpd /etc/own/udhcpd.conf
+    # Without a saved setup, prepare never got to unload g_ether.
+    [ -f $SAVED ] || return 0
+    ETHER_ARGS='' USB0_ADDR='' USB0_MASK='' UDHCPD=''
+    . $SAVED
+    if [ -n "$ETHER_ARGS$USB0_ADDR$UDHCPD" ]; then load_ether || return 1; fi
+    [ -n "$USB0_ADDR" ] && { ifconfig usb0 "$USB0_ADDR" netmask "$USB0_MASK" up || return 1; }
+    if [ -n "$UDHCPD" ]; then
+        # udhcpd may still run on the usb0 that went away with g_ether
+        killall udhcpd 2>/dev/null
+        touch /run/udhcpd.leases
+        $UDHCPD || return 1
+    fi
+    rm -f $SAVED
 }
 
 case "$1" in
-prepare) prepare ;;
+prepare) prepare || { s=$?; stop; exit $s; } ;;
 bind) echo $UDC > $G/UDC ;;
 stop) stop ;;
 *) echo "usage: usb-hid prepare|bind|stop" >&2; exit 2 ;;

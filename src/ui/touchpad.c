@@ -133,6 +133,9 @@ static int helper(const char *arg) {
         int null = open("/dev/null", O_RDWR);
         dup2(null, 0); dup2(null, 1); dup2(null, 2);
         for (int fd = 3; fd < 256; fd++) close(fd);
+        sigset_t none; /* on_signal blocks them all, and udhcpd would keep that */
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, 0);
         execl(HELPER, "usb-hid", arg, (char *)0);
         _exit(127);
     }
@@ -147,6 +150,7 @@ static int hid_start(void) {
     if ((ep0 = open(FFS "/ep0", O_RDWR)) < 0 || write_descriptors(ep0)) return -1;
     if ((ep1 = open(FFS "/ep1", O_WRONLY)) < 0 || pipe(p)) return -1;
     if ((ep0_child = fork()) == 0) {
+        signal(SIGTERM, SIG_DFL); /* hid_stop's signal ends it; only the app gives the port back */
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         close(p[0]);
         ep0_loop(ep0, p[1]);
@@ -408,6 +412,14 @@ static void pad_follow(void) {
     touch.fingers = n;
 }
 
+/* Killed, as at shutdown: atexit does not run then. Every call in
+ * hid_stop is safe in a signal handler. */
+static void on_signal(int sig) {
+    (void)sig;
+    hid_stop();
+    _exit(0);
+}
+
 /* No touch for a long time: give the port back and go home, which sleeps. */
 static void idle_exit(void) { exit(0); }
 
@@ -416,6 +428,11 @@ int main(void) {
     input_open();
     message_page("Taking over the USB port...");
     atexit(hid_stop);
+    struct sigaction sa = {.sa_handler = on_signal};
+    sigfillset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, 0);
+    sigaction(SIGINT, &sa, 0);
+    sigaction(SIGHUP, &sa, 0);
     if (hid_start()) {
         hid_stop();
         message_page("The USB port could not become a touchpad.");
