@@ -8,46 +8,78 @@
 #   bind     attach the gadget to the port, once the app wrote its descriptors
 #   stop     remove the gadget and bring back the saved USB networking
 # Usage: usb-hid prepare | bind | stop
-G=/sys/kernel/config/usb_gadget/inkwell-hid
-FFS=/dev/ffs-hid
+# USB_HID_ROOT puts the system paths under another folder, for the test.
+R=${USB_HID_ROOT:-}
+CFS=$R/sys/kernel/config
+G=$CFS/usb_gadget/inkwell-hid
+FFS=$R/dev/ffs-hid
 UDC=ci_hdrc.0
-# What USB networking was before prepare, for stop. In /run, so a reboot,
-# which sets it up again from scratch, forgets it.
-SAVED=/run/usb-hid.saved
+# What USB networking was before prepare, for stop: data lines, read back
+# field by field and checked, never run. In /run, so a reboot, which sets
+# it up again from scratch, forgets it.
+SAVED=$R/run/usb-hid.saved
 # The gadget modules live in the stock root, as they do for own-init.
 stock_modprobe() { chroot /proc/1/root modprobe "$@"; }
 
-# Writes the g_ether parameters the stock boot loaded it with, usb0's
-# MAC, address and netmask, and udhcpd's command line, as shell lines.
+# A value that may go back on a command line: a module parameter, an
+# address, or a word of udhcpd's arguments. Anything else is dropped.
+plain() { case "$1" in '' | *[!A-Za-z0-9:./_=-]*) return 1 ;; esac; }
+ipv4() { case "$1" in '' | *[!0-9.]*) return 1 ;; esac; }
+
+# Writes the g_ether parameters the stock boot loaded it with, usb0's MAC,
+# address and netmask, and udhcpd's arguments, one fact a line:
+#   ether NAME VALUE | addr ADDRESS MASK | udhcpd WORD
 save() {
     lsmod | grep -q '^g_ether ' || { : > $SAVED; return; }
     {
-        args=
-        for p in /sys/module/g_ether/parameters/*; do
+        echo saved 1
+        mac_saved=
+        for p in $R/sys/module/g_ether/parameters/*; do
+            [ -f "$p" ] || continue
             v=$(cat "$p" 2>/dev/null)
             case "$v" in '' | '(null)' | 0) continue ;; esac
-            args="$args ${p##*/}=$v"
+            plain "${p##*/}" && plain "$v" && echo "ether ${p##*/} $v"
+            [ "${p##*/}" = dev_addr ] && mac_saved=1
         done
         # Keeping the Kindle's MAC keeps it the same network device for the
         # computer; g_ether picks a new random one on each load.
-        mac=$(cat /sys/class/net/usb0/address 2>/dev/null)
-        [ -n "$mac" ] && case "$args" in *dev_addr=*) ;; *) args="$args dev_addr=$mac" ;; esac
-        echo "ETHER_ARGS='${args# }'"
+        mac=$(cat $R/sys/class/net/usb0/address 2>/dev/null)
+        [ -z "$mac_saved" ] && plain "$mac" && echo "ether dev_addr $mac"
         set -- $(ifconfig usb0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*Mask:\([0-9.]*\).*/\1 \2/p')
-        echo "USB0_ADDR='$1' USB0_MASK='$2'"
+        ipv4 "${1:-}" && ipv4 "${2:-}" && echo "addr $1 $2"
         for pid in $(pidof udhcpd); do
-            cmd=$(tr '\0' ' ' < /proc/$pid/cmdline)
-            case "$cmd" in *usb0* | */etc/own/udhcpd.conf*) echo "UDHCPD='${cmd% }'"; break ;; esac
+            cmd=$(tr '\0' ' ' < $R/proc/$pid/cmdline)
+            case "$cmd" in
+            *usb0* | */etc/own/udhcpd.conf*)
+                set -- $cmd
+                shift # udhcpd itself
+                for w in "$@"; do plain "$w" && echo "udhcpd $w"; done
+                break ;;
+            esac
         done
     } > $SAVED.new && mv $SAVED.new $SAVED
 }
 
+# Reads the saved facts back into ETHER_ARGS, USB0_ADDR, USB0_MASK, and
+# UDHCPD_ARGS with HAS_UDHCPD, checking each again.
+restore_vars() {
+    ETHER_ARGS='' USB0_ADDR='' USB0_MASK='' UDHCPD_ARGS='' HAS_UDHCPD='' HAS_ETHER=''
+    while read -r kind a b; do
+        case "$kind" in
+        saved) HAS_ETHER=1 ;;
+        ether) plain "$a" && plain "$b" && ETHER_ARGS="$ETHER_ARGS $a=$b" ;;
+        addr) ipv4 "$a" && ipv4 "$b" && { USB0_ADDR=$a; USB0_MASK=$b; } ;;
+        udhcpd) HAS_UDHCPD=1; plain "$a" && UDHCPD_ARGS="$UDHCPD_ARGS $a" ;;
+        esac
+    done < $SAVED
+}
+
 prepare() {
-    [ -e /sys/class/udc/$UDC ] || { echo "no $UDC" >&2; return 1; }
+    [ -e $R/sys/class/udc/$UDC ] || { echo "no $UDC" >&2; return 1; }
     # A Touchpad that was killed before its stop leaves the gadget and the
     # saved setup; put USB networking back first, so it is what gets saved.
     [ -f $SAVED ] && { stop || return 1; }
-    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || return 1
+    mountpoint -q $CFS || mount -t configfs none $CFS || return 1
     stock_modprobe usb_f_fs || return 1
     save || return 1
     if lsmod | grep -q '^g_ether '; then rmmod g_ether || return 1; fi
@@ -69,34 +101,40 @@ prepare() {
 load_ether() {
     for _ in 1 2 3 4 5; do
         lsmod | grep -q '^g_ether ' || stock_modprobe g_ether $ETHER_ARGS || return 1
-        [ -e /sys/class/net/usb0 ] && return 0
+        [ -e $R/sys/class/net/usb0 ] && return 0
         sleep 1
-        [ -e /sys/class/net/usb0 ] && return 0
+        [ -e $R/sys/class/net/usb0 ] && return 0
         rmmod g_ether || return 1
     done
     return 1
 }
 
 # Safe to run more than once, and after a prepare that stopped half way.
+# The saved setup is deleted only once the gadget is gone and USB
+# networking is back, so a stop that fails can run again.
 stop() {
     [ -e $G/UDC ] && echo "" > $G/UDC 2>/dev/null
-    mountpoint -q $FFS && umount $FFS
+    if mountpoint -q $FFS; then umount $FFS || { echo "could not unmount $FFS" >&2; return 1; }; fi
     if [ -d $G ]; then
         rm -f $G/configs/c.1/ffs.hid
-        rmdir $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/ffs.hid $G/strings/0x409 $G
+        for d in $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/ffs.hid $G/strings/0x409 $G; do
+            [ -d $d ] && { rmdir $d || { echo "could not remove $d" >&2; return 1; }; }
+        done
     fi
     # Without a saved setup, prepare never got to unload g_ether.
     [ -f $SAVED ] || return 0
-    ETHER_ARGS='' USB0_ADDR='' USB0_MASK='' UDHCPD=''
-    . $SAVED
-    if [ -n "$ETHER_ARGS$USB0_ADDR$UDHCPD" ]; then load_ether || return 1; fi
+    restore_vars
+    # set -f: the words are checked, and are never file patterns either.
+    set -f
+    if [ -n "$HAS_ETHER" ]; then load_ether || return 1; fi
     [ -n "$USB0_ADDR" ] && { ifconfig usb0 "$USB0_ADDR" netmask "$USB0_MASK" up || return 1; }
-    if [ -n "$UDHCPD" ]; then
+    if [ -n "$HAS_UDHCPD" ]; then
         # udhcpd may still run on the usb0 that went away with g_ether
         killall udhcpd 2>/dev/null
-        touch /run/udhcpd.leases
-        $UDHCPD || return 1
+        touch $R/run/udhcpd.leases
+        udhcpd $UDHCPD_ARGS || return 1
     fi
+    set +f
     rm -f $SAVED
 }
 
