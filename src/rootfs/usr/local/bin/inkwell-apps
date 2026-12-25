@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+"""inkwell-apps: installs, updates and removes apps from app catalogs.
+
+  inkwell-apps list                    apps for this Kindle, from every catalog
+  inkwell-apps show ID                 what an app is, where it comes from,
+                                       what it needs and every file it writes
+  inkwell-apps install ID --yes [--unreviewed] [--expect=DIGEST]
+  inkwell-apps update ID --yes [--unreviewed] [--expect=DIGEST]
+  inkwell-apps remove ID
+  inkwell-apps catalogs                the catalogs in use
+  inkwell-apps catalogs add URL        opts in to a catalog Inkwell has not reviewed
+
+A catalog is a URL with an "index" of app IDs, one a line, and a manifest
+for each at ID/manifest. The reviewed catalog's URL is in /etc/own/catalog.
+Catalogs the owner adds are in linux/catalogs on the drive, and their apps
+install only with --unreviewed.
+
+Nothing from a download runs. Each file is checked against its SHA-256 in
+a staging folder, every path is checked against the folders the app owns,
+and only then are the files moved into place. /etc/own/installed/ID records
+exactly what was written, so remove and update touch nothing else. show
+prints a digest of the catalog and manifest it read; --expect=DIGEST makes
+install refuse anything else, so the owner confirms exactly what was shown.
+One lock lets only one install, update or remove run at a time.
+INKWELL_APPS_ROOT puts every system path under another folder, for tests.
+"""
+import fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, zipfile
+
+ROOT = os.environ.get("INKWELL_APPS_ROOT", "").rstrip("/")
+FORMAT = 1
+CATALOG = "/etc/own/catalog"
+OWNER_CATALOGS = "/mnt/us/linux/catalogs"
+INSTALLED = "/etc/own/installed"
+APPS = "/etc/own/apps"
+STAGE = "/mnt/us/linux/.apps-stage"
+LOCK = "/run/inkwell-apps.lock"
+DRIVE = "/mnt/us/"
+ID_RE = r"[a-z0-9][a-z0-9-]{0,40}"
+APP_DIR = "/usr/local/apps"
+# Top-level folders on the drive an app may never own.
+DRIVE_RESERVED = {"linux", "documents", "fonts", "system", "extensions", "dictionaries", "audible", "music"}
+SINGLE = {"id", "name", "version", "editions", "boards", "source", "provenance", "licence"}
+
+
+class Refused(Exception):
+    pass
+
+
+def sysp(p):
+    return ROOT + p
+
+
+def read(p, default=""):
+    try:
+        with open(sysp(p)) as f:
+            return f.read()
+    except FileNotFoundError:
+        return default
+
+
+def replace_with(p, write, mode=0o644):
+    """Writes a new file beside p under a fresh, exclusive name, then renames
+    it over p. A file or link someone left under any fixed name is never
+    followed or reused."""
+    d = os.path.dirname(sysp(p))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".inkwell-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            write(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, sysp(p))
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def write_atomic(p, text):
+    replace_with(p, lambda f: f.write(text.encode()))
+
+
+def fetch(url, out):
+    # curl, as for Inkwell's updates. file:// only under a test root.
+    r = subprocess.run(["curl", "-fsSL", "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
+                        "--max-time", "600", "-o", out, url])
+    if r.returncode:
+        raise Refused("could not download " + url)
+
+
+def fetch_text(url):
+    os.makedirs(sysp(STAGE), exist_ok=True)
+    tmp = sysp(STAGE) + "/.text"
+    fetch(url, tmp)
+    with open(tmp) as f:
+        text = f.read()
+    os.remove(tmp)
+    return text
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def this_edition():
+    return "pw4" if os.path.exists(sysp("/etc/own/pw4-release")) else "common"
+
+
+def this_board():
+    return "pw4" if "imx6sll" in read("/proc/device-tree/compatible") else "pw3"
+
+
+def catalogs():
+    """(base URL, reviewed) for each catalog in use, the reviewed one first."""
+    out = [(u.strip().rstrip("/"), True) for u in read(CATALOG).splitlines()[:1] if u.strip()]
+    out += [(u.strip().rstrip("/"), False) for u in read(OWNER_CATALOGS).splitlines()
+            if u.strip() and not u.startswith("#")]
+    return out
+
+
+def parse(text):
+    lines = [l.rstrip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
+    if not lines or lines[0].split() != ["inkwell-app", str(FORMAT)]:
+        raise Refused("not an inkwell-app %d manifest" % FORMAT)
+    m = {"file": [], "archive": [], "extract": [], "owns": [], "needs": [], "home": None}
+    for line in lines[1:]:
+        key, _, rest = line.partition(" ")
+        rest = rest.strip()
+        if key in SINGLE:
+            m[key] = rest
+        elif key == "file":  # dest mode sha256 url
+            dest, mode, digest, url = rest.split()
+            m["file"].append((dest, int(mode, 8), digest.lower(), url))
+        elif key == "archive":  # sha256 url
+            digest, url = rest.split()
+            m["archive"].append((digest.lower(), url))
+        elif key == "extract":  # member/prefix/ /dest/dir/
+            prefix, dest = rest.split()
+            m["extract"].append((prefix, dest.rstrip("/") + "/"))
+        elif key in ("owns", "needs"):
+            m[key].append(rest)
+        elif key == "home":
+            m["home"] = rest
+        else:
+            raise Refused("unknown manifest line: " + key)
+    if not re.fullmatch(ID_RE, m.get("id", "")):
+        raise Refused("bad app id")
+    for k in ("name", "version", "source", "provenance"):
+        if not m.get(k):
+            raise Refused("the manifest has no " + k)
+    if len(m["archive"]) > 1 or (m["archive"] and not m["extract"]):
+        raise Refused("one archive, with extract lines")
+    if m["home"] and (m["home"].count("|") != 2 or "\n" in m["home"]):
+        raise Refused("bad home line")
+    m["roots"] = owned_roots(m)
+    return m
+
+
+def check_id(app_id):
+    if not re.fullmatch(ID_RE, app_id):
+        raise Refused("bad app id")
+    return app_id
+
+
+def owned_roots(m):
+    return checked_roots(m["id"], [APP_DIR + "/" + m["id"] + "/"] + [r.rstrip("/") + "/" for r in m["owns"]])
+
+
+def checked_roots(app_id, roots):
+    """The app's own folder, then at most one folder on the drive. The drive
+    is FAT, so names match whatever their case."""
+    own = APP_DIR + "/" + app_id + "/"
+    out = [own]
+    for r in roots:
+        parts = r.strip("/").split("/")
+        if r == own or r in out:
+            continue
+        if (len(parts) != 3 or parts[:2] != ["mnt", "us"] or parts[2].lower() in DRIVE_RESERVED
+                or parts[2].startswith(".") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*", parts[2])):
+            raise Refused("an app may own /usr/local/apps/ID or one folder on the drive, not " + r)
+        if len(out) > 1:
+            raise Refused("an app may own only one folder on the drive")
+        out.append(r)
+    return out
+
+
+def record_roots(app_id, rec):
+    """The folders a record may touch: its own, and during an update also
+    the old version's. Each list obeys the rules on its own."""
+    roots = checked_roots(app_id, rec["roots"])
+    return roots + [r for r in checked_roots(app_id, rec.get("old_roots", [])) if r not in roots]
+
+
+def same_root(a, b):
+    """a and b overlap; drive paths compare without case."""
+    if a.startswith(DRIVE) and b.startswith(DRIVE):
+        a, b = a.lower(), b.lower()
+    return a.startswith(b) or b.startswith(a)
+
+
+def find(app_id):
+    """The manifest, whether its catalog is reviewed, the catalog, and a
+    digest of both, from the first catalog that has it."""
+    for base, reviewed in catalogs():
+        try:
+            ids = fetch_text(base + "/index").split()
+        except Refused:
+            print("cannot read the catalog " + base, file=sys.stderr)
+            continue
+        if app_id in ids:
+            text = fetch_text(base + "/" + app_id + "/manifest")
+            m = parse(text)
+            if m["id"] != app_id:
+                raise Refused("the manifest's id is not " + app_id)
+            digest = hashlib.sha256((base + "\n" + text).encode()).hexdigest()
+            return m, reviewed, base, digest
+    raise Refused("no catalog has " + app_id)
+
+
+def fits(m):
+    eds, boards = m.get("editions", "").split(), m.get("boards", "").split()
+    return (not eds or this_edition() in eds) and (not boards or this_board() in boards)
+
+
+def record(app_id):
+    text = read(INSTALLED + "/" + app_id)
+    return json.loads(text) if text else None
+
+
+def records():
+    d = sysp(INSTALLED)
+    return {n: record(n) for n in sorted(os.listdir(d))} if os.path.isdir(d) else {}
+
+
+def safe_dest(p, roots):
+    """p, an absolute path made of plain names, inside one of roots."""
+    if not p.startswith("/") or "//" in p or p.endswith("/"):
+        raise Refused("bad path " + p)
+    if any(part in ("", ".", "..") for part in p.split("/")[1:]):
+        raise Refused("bad path " + p)
+    if not any(p.startswith(r) or (r.startswith(DRIVE) and p.lower().startswith(r.lower())) for r in roots):
+        raise Refused(p + " is outside the folders this app owns")
+    # No folder on the way may be a link that leads somewhere else.
+    d = os.path.dirname(p)
+    while d not in ("/", ""):
+        if os.path.islink(sysp(d)):
+            raise Refused(d + " is a link")
+        d = os.path.dirname(d)
+    return p
+
+
+def unpack(archive, extracts, out):
+    """[(dest, staged file, mode)] for the members under each extract prefix.
+    Refuses any link, device, absolute name or .. anywhere in the archive."""
+    def plain(name):
+        parts = name.split("/")
+        return not name.startswith("/") and ".." not in parts and "\\" not in name
+
+    def mapped(name):
+        for prefix, dest in extracts:
+            if name.startswith(prefix) and len(name) > len(prefix):
+                return dest + name[len(prefix):]
+        return None
+
+    plan, n = [], 0
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                mode = info.external_attr >> 16
+                if not plain(info.filename) or (mode and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))):
+                    raise Refused("unsafe archive member " + info.filename)
+                dest = mapped(info.filename)
+                if info.is_dir() or not dest:
+                    continue
+                staged = "%s/%d" % (out, n)
+                n += 1
+                with z.open(info) as src, open(staged, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                plan.append((dest, staged, 0o755 if mode & 0o111 else 0o644))
+    else:
+        try:
+            t = tarfile.open(archive)
+        except tarfile.TarError:
+            raise Refused("the archive is neither zip nor tar")
+        with t:
+            for info in t.getmembers():
+                if not plain(info.name) or not (info.isfile() or info.isdir()):
+                    raise Refused("unsafe archive member " + info.name)
+                dest = mapped(info.name)
+                if info.isdir() or not dest:
+                    continue
+                staged = "%s/%d" % (out, n)
+                n += 1
+                with t.extractfile(info) as src, open(staged, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                plan.append((dest, staged, 0o755 if info.mode & 0o111 else 0o644))
+    if not plan:
+        raise Refused("the archive has nothing under the extract prefixes")
+    return plan
+
+
+def stage(m):
+    """Downloads and checks everything into the staging folder: [(dest, staged, mode, sha256)]."""
+    d = sysp(STAGE) + "/" + m["id"]
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d + "/x")
+    plan = []
+    for i, (dest, mode, digest, url) in enumerate(m["file"]):
+        staged = "%s/f%d" % (d, i)
+        fetch(url, staged)
+        if sha256(staged) != digest:
+            raise Refused("%s does not match its SHA-256" % url)
+        plan.append((dest, staged, mode))
+    for digest, url in m["archive"]:
+        fetch(url, d + "/archive")
+        if sha256(d + "/archive") != digest:
+            raise Refused("%s does not match its SHA-256" % url)
+        plan += unpack(d + "/archive", m["extract"], d + "/x")
+    seen = set()
+    out = []
+    for dest, staged, mode in plan:
+        safe_dest(dest, m["roots"])
+        if dest in seen:
+            raise Refused("two files go to " + dest)
+        seen.add(dest)
+        out.append((dest, staged, mode & 0o755, sha256(staged)))
+    return out
+
+
+def home_lines():
+    return read(APPS).splitlines()
+
+
+def recorded(rec):
+    """Each file the record lists, with every hash it may have: during an
+    update both the old and the new one."""
+    out = {}
+    for key in ("old_files", "files"):
+        for dest, digest in (rec or {}).get(key, {}).items():
+            out.setdefault(dest, set()).update([digest] if isinstance(digest, str) else digest)
+    return out
+
+
+def unchanged(dest, digests):
+    p = sysp(dest)
+    return not os.path.islink(p) and os.path.isfile(p) and sha256(p) in digests
+
+
+def check_collisions(m, plan, old):
+    mine = recorded(old)
+    for other_id, r in records().items():
+        if other_id == m["id"]:
+            continue
+        for root in m["roots"]:
+            for theirs in r["roots"]:
+                if same_root(root, theirs):
+                    raise Refused("%s already owns %s" % (other_id, theirs))
+    for dest, _, _, _ in plan:
+        if not os.path.lexists(sysp(dest)):
+            continue
+        if dest not in mine:
+            raise Refused(dest + " already exists and is not this app's")
+        if not unchanged(dest, mine[dest]):
+            raise Refused(dest + " changed after it was installed; move it away first")
+    if m["home"]:
+        label, _, command = m["home"].split("|")
+        for line in home_lines():
+            if old and line == old.get("home"):
+                continue
+            parts = line.split("|")
+            if not line.startswith("#") and len(parts) >= 3 and (parts[0] == label or parts[2] == command):
+                raise Refused("the home screen already has " + line)
+
+
+def commit(m, plan, old, reviewed, base):
+    rec = {"id": m["id"], "name": m["name"], "version": m["version"], "catalog": base, "reviewed": reviewed,
+           "source": m["source"], "roots": m["roots"], "home": m["home"], "state": "installing",
+           "files": {dest: digest for dest, _, _, digest in plan}}
+    if old:  # a power cut part way leaves both sets recorded, so remove still finds them
+        rec["old_files"] = {d: sorted(h) for d, h in recorded(old).items()}
+        rec["old_roots"] = sorted(set(old["roots"]) | set(old.get("old_roots", [])))
+    write_atomic(INSTALLED + "/" + m["id"], json.dumps(rec, indent=1))
+    for dest, staged, mode, _ in plan:
+        def copy(f, staged=staged):
+            with open(staged, "rb") as src:
+                shutil.copyfileobj(src, f)
+        replace_with(dest, copy, mode)
+    new_files = {dest for dest, _, _, _ in plan}
+    if old:
+        old_roots = record_roots(m["id"], old)
+        for dest, digests in recorded(old).items():
+            if dest not in new_files:
+                delete_file(dest, digests, old_roots)
+        prune(old_roots)
+    lines = [l for l in home_lines() if not (old and l == old.get("home"))]
+    if m["home"]:
+        lines.append(m["home"])
+    write_atomic(APPS, "\n".join(lines) + "\n")
+    rec.pop("old_files", None)
+    rec.pop("old_roots", None)
+    rec["state"] = "installed"
+    write_atomic(INSTALLED + "/" + m["id"], json.dumps(rec, indent=1))
+    shutil.rmtree(sysp(STAGE) + "/" + m["id"], ignore_errors=True)
+    os.sync()
+
+
+def delete_file(dest, digests, roots):
+    """Deletes dest only inside the app's folders, through no link, and only
+    as it was installed."""
+    try:
+        safe_dest(dest, roots)
+    except Refused as e:
+        print("kept %s: %s" % (dest, e))
+        return
+    if not os.path.lexists(sysp(dest)):
+        return
+    if not unchanged(dest, digests):
+        print("kept %s: it changed after it was installed" % dest)
+        return
+    os.remove(sysp(dest))
+
+
+def prune(roots):
+    """Removes the empty folders the app made, never a file in them, and
+    never through a link."""
+    for root in roots:
+        top = sysp(root.rstrip("/"))
+        if os.path.islink(top) or any(os.path.islink(sysp(p)) for p in parents(root)):
+            continue
+        for d, _, _ in sorted(os.walk(top), key=lambda w: -len(w[0])):
+            if not os.path.islink(d) and not os.listdir(d) and (d != top or root.startswith(APP_DIR + "/")):
+                os.rmdir(d)
+
+
+def parents(p):
+    d = os.path.dirname(p.rstrip("/"))
+    while d not in ("/", ""):
+        yield d
+        d = os.path.dirname(d)
+
+
+class Lock:
+    """One install, update or remove at a time."""
+    def __enter__(self):
+        os.makedirs(os.path.dirname(sysp(LOCK)), exist_ok=True)
+        self.f = open(sysp(LOCK), "a")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            raise Refused("another inkwell-apps is running")
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
+def install(app_id, yes, unreviewed, update, expect=None):
+    old = record(app_id)
+    if old and not update and old.get("state") == "installed":
+        raise Refused(app_id + " is installed; use update")
+    if update and not old:
+        raise Refused(app_id + " is not installed")
+    m, reviewed, base, digest = find(app_id)
+    if expect is not None and expect != digest:
+        raise Refused("the catalog or manifest changed since it was shown; read show again")
+    if not reviewed and not unreviewed:
+        raise Refused("%s comes from %s, which Inkwell has not reviewed; add --unreviewed to install it" % (app_id, base))
+    if not fits(m):
+        raise Refused("%s is not for this Kindle (%s edition, %s)" % (app_id, this_edition(), this_board()))
+    if not yes:
+        raise Refused("read inkwell-apps show %s first, then add --yes" % app_id)
+    if update and old.get("state") == "installed" and old["version"] == m["version"]:
+        print("%s %s is up to date" % (app_id, m["version"]))
+        return
+    try:
+        plan = stage(m)
+        check_collisions(m, plan, old)
+    except BaseException:
+        shutil.rmtree(sysp(STAGE) + "/" + m["id"], ignore_errors=True)
+        raise
+    commit(m, plan, old, reviewed, base)
+    print("%s %s %s: %d files" % ("updated" if old else "installed", m["name"], m["version"], len(plan)))
+
+
+def remove(app_id):
+    old = record(app_id)
+    if not old:
+        raise Refused(app_id + " is not installed")
+    roots = record_roots(app_id, old)
+    for dest, digests in recorded(old).items():
+        delete_file(dest, digests, roots)
+    prune(roots)
+    if old.get("home"):
+        write_atomic(APPS, "\n".join(l for l in home_lines() if l != old["home"]) + "\n")
+    os.remove(sysp(INSTALLED + "/" + app_id))
+    os.sync()
+    print("removed " + old["name"])
+
+
+def show(app_id):
+    m, reviewed, base, digest = find(app_id)
+    print("%s %s (%s)" % (m["name"], m["version"], m["id"]))
+    print("catalog:    %s%s" % (base, "" if reviewed else "  NOT REVIEWED BY INKWELL"))
+    print("source:     " + m["source"])
+    print("provenance: " + m["provenance"])
+    print("licence:    " + m.get("licence", "not given"))
+    print("for:        editions %s, boards %s%s" % (m.get("editions") or "all", m.get("boards") or "all",
+                                                    "" if fits(m) else "  (NOT THIS KINDLE)"))
+    for n in m["needs"]:
+        print("needs:      " + n)
+    for r in m["roots"]:
+        print("owns:       " + r)
+    for dest, mode, _, url in m["file"]:
+        print("writes:     %s (%o) from %s" % (dest, mode, url))
+    for _, url in m["archive"]:
+        print("unpacks:    " + url)
+    for prefix, dest in m["extract"]:
+        print("            %s into %s" % (prefix, dest))
+    print("home:       " + (m["home"] or "none"))
+    print("confirm:    " + digest)
+
+
+def list_apps():
+    installed = records()
+    for base, reviewed in catalogs():
+        try:
+            ids = fetch_text(base + "/index").split()
+        except Refused:
+            print("cannot read the catalog " + base)
+            continue
+        print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
+        for app_id in ids:
+            try:
+                m = parse(fetch_text(base + "/" + app_id + "/manifest"))
+            except (Refused, ValueError) as e:
+                print("  %-16s bad manifest: %s" % (app_id, e))
+                continue
+            if not fits(m):
+                continue
+            r = installed.get(app_id)
+            state = "installed %s" % r["version"] if r else "not installed"
+            print("  %-16s %-14s %s, %s" % (app_id, m["version"], m["name"], state))
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--")]
+    flags = {a for a in argv if a.startswith("--")}
+    cmd = args[0] if args else ""
+    expect = next((a.split("=", 1)[1] for a in flags if a.startswith("--expect=")), None)
+    if cmd in ("show", "install", "update", "remove") and len(args) == 2:
+        check_id(args[1])  # before any path is built from it
+    if cmd == "list":
+        list_apps()
+    elif cmd == "show" and len(args) == 2:
+        show(args[1])
+    elif cmd in ("install", "update") and len(args) == 2:
+        with Lock():
+            install(args[1], "--yes" in flags, "--unreviewed" in flags, cmd == "update", expect)
+    elif cmd == "remove" and len(args) == 2:
+        with Lock():
+            remove(args[1])
+    elif cmd == "catalogs" and len(args) == 1:
+        for base, reviewed in catalogs():
+            print(base + ("" if reviewed else "  (not reviewed by Inkwell)"))
+    elif cmd == "catalogs" and len(args) == 3 and args[1] == "add":
+        if not args[2].startswith("https://"):
+            raise Refused("a catalog URL starts with https://")
+        with Lock():
+            write_atomic(OWNER_CATALOGS, read(OWNER_CATALOGS) + args[2] + "\n")
+        print("added %s; its apps are not reviewed by Inkwell" % args[2])
+    else:
+        print(__doc__.split("\n\n")[0], file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Refused, ValueError) as e:
+        print("inkwell-apps: %s" % e, file=sys.stderr)
+        sys.exit(1)
