@@ -237,7 +237,9 @@ static int lookup_card(char *word, int at_top, int view_h, int whole) {
                     if (next.type == EV_POWER) sleep_now();
                     continue;
                 }
-                while (next.type != EV_TAP) next = input_wait(-1); /* the finger lifts */
+                /* Cancel the hold if power is pressed before the finger lifts. */
+                while (next.type != EV_TAP && next.type != EV_POWER) next = input_wait(-1);
+                if (next.type == EV_POWER) { sleep_now(); continue; }
                 definitions_free(defs, ndefs);
                 snprintf(word, WORD_MAX, "%s", held);
                 ndefs = dict_lookup(word, defs, DICT_MAX);
