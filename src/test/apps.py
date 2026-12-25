@@ -192,6 +192,19 @@ rc, out = run("install", "reader", "--yes", "--unreviewed")
 check(rc == 0 and os.stat(R + "/mnt/us/reader/run.sh").st_mode & 0o111 and rd("/mnt/us/reader/data/a.txt") == b"a",
       "archive members under the prefix land, with their exec bit")
 check(not os.path.exists(R + "/mnt/us/documents"), "members outside the extract prefix are left out")
+
+# The Apps screen reads list --plain: id, catalog version, name, installed
+# version, reviewed. An installed app no catalog offers stays removable.
+put(R + "/etc/own/catalog", (reviewed + "\n").encode())
+rc, out = run("list", "--plain")
+rows = sorted(l.split("\t") for l in out.splitlines())
+check(rc == 0 and rows == [["reader", "1", "Reader", "1", "0"], ["tp", "1", "Touch", "", "1"]],
+      "list --plain gives each app's versions and review state: %r" % rows)
+put(R + "/mnt/us/linux/catalogs", b"")
+rc, out = run("list", "--plain")
+check(["reader", "", "Reader", "1", "0"] in [l.split("\t") for l in out.splitlines()],
+      "an installed app in no catalog is still listed")
+put(R + "/mnt/us/linux/catalogs", (owner + "\n").encode())
 put(R + "/mnt/us/reader/state/position.json", b"page 42")
 rc, out = run("remove", "reader")
 check(rc == 0 and rd("/mnt/us/reader/state/position.json") == b"page 42" and not os.path.exists(R + "/mnt/us/reader/run.sh"),

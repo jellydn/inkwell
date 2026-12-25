@@ -1,6 +1,7 @@
 /* settings: restart, power off, the stock Kindle UI, the sleep screen
  * (sleep.h), the passcode (lock.h),
- * software updates (the update screen), a graph of the battery over the
+ * software updates (the update screen), apps from the catalogs (the apps
+ * screen), a graph of the battery over the
  * last day (own-init logs it every ten minutes), and an About card with
  * what the device is doing. Exits 10, 11 or 12 to ask home (and through it
  * own-init) for the Kindle UI, a reboot or power off. */
@@ -20,14 +21,14 @@ static void read_str(const char *path, char *out, int n) {
     if (f) { if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0; fclose(f); }
 }
 
-static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn;
+static rect restart_btn, off_btn, kindle_btn, sleep_btn, passcode_btn, update_btn, apps_btn;
 
 static void about_row(int *y, const char *k, const char *v) {
     char fit[120];
     text(&f_ui, 30, MARGIN + 30, *y, k, 0x60);
     text_fit(&f_ui_bold, 30, v, W - 2 * MARGIN - 330, fit, sizeof fit);
     text_right(&f_ui_bold, 30, W - MARGIN - 30, *y, fit, BLACK);
-    *y += 50;
+    *y += 46;
 }
 
 /* The battery over the last 24 hours, with charging shaded. */
@@ -82,25 +83,27 @@ static void draw(void) {
     header("Settings");
     int bw = (W - 2 * MARGIN - 40) / 2;
     char hash[160];
-    restart_btn = (rect){MARGIN, 186, bw, 100};
-    off_btn = (rect){MARGIN + bw + 40, 186, bw, 100};
-    kindle_btn = (rect){MARGIN, 306, bw, 100};
-    sleep_btn = (rect){MARGIN + bw + 40, 306, bw, 100};
-    passcode_btn = (rect){MARGIN, 426, bw, 100};
-    update_btn = (rect){MARGIN + bw + 40, 426, bw, 100};
+    restart_btn = (rect){MARGIN, 186, bw, 90};
+    off_btn = (rect){MARGIN + bw + 40, 186, bw, 90};
+    kindle_btn = (rect){MARGIN, 296, bw, 90};
+    sleep_btn = (rect){MARGIN + bw + 40, 296, bw, 90};
+    passcode_btn = (rect){MARGIN, 406, bw, 90};
+    update_btn = (rect){MARGIN + bw + 40, 406, bw, 90};
     pill(restart_btn, "Restart", 0);
     pill(off_btn, "Power off", 0);
     pill(kindle_btn, "Kindle UI once", 0);
     pill(sleep_btn, "Sleep screen", 0);
     pill(passcode_btn, passcode_load(hash, sizeof hash) ? "Passcode: on" : "Passcode: off", 0);
     pill(update_btn, "Software update", 0);
+    apps_btn = (rect){MARGIN, 516, bw, 90};
+    pill(apps_btn, "Apps", 0);
 
-    text(&f_serif_bold, 52, MARGIN, 550, "Battery", BLACK);
-    battery_graph(MARGIN, 624, W - 2 * MARGIN, 210);
-    int y = 866;
+    text(&f_serif_bold, 52, MARGIN, 630, "Battery", BLACK);
+    battery_graph(MARGIN, 704, W - 2 * MARGIN, 150);
+    int y = 886;
     text(&f_serif_bold, 52, MARGIN, y, "About this Kindle", BLACK);
     y += 90;
-    rrect_line(MARGIN, y - 20, W - 2 * MARGIN, 50 * 8 + 24, 24, 3, BLACK);
+    rrect_line(MARGIN, y - 20, W - 2 * MARGIN, 46 * 8 + 24, 24, 3, BLACK);
     struct utsname u;
     uname(&u);
     read_str("/etc/alpine-release", a, sizeof a);
@@ -133,13 +136,16 @@ static void draw(void) {
     flip();
 }
 
-/* The update screen, which exits 11 to restart into an update. */
-static int run_update(void) {
+/* The update or apps screen. The update screen exits 11 to restart into an
+ * update. */
+static int run_screen(const char *name) {
+    char path[64];
+    snprintf(path, sizeof path, "/usr/local/bin/%s", name);
     int st = 0;
     wait_last_update();
     pid_t pid = fork();
     if (pid == 0) {
-        execl("/usr/local/bin/update", "update", (char *)0);
+        execl(path, name, (char *)0);
         _exit(127);
     }
     if (pid > 0) waitpid(pid, &st, 0);
@@ -385,6 +391,7 @@ int main(void) {
             else if (hit(sleep_btn, e.x, e.y)) press_on(sleep_btn);
             else if (hit(passcode_btn, e.x, e.y)) press_on(passcode_btn);
             else if (hit(update_btn, e.x, e.y)) press_on(update_btn);
+            else if (hit(apps_btn, e.x, e.y)) press_on(apps_btn);
             continue;
         }
         if (e.type != EV_TAP) continue;
@@ -394,7 +401,12 @@ int main(void) {
         if (hit(off_btn, e.x, e.y)) return 12;
         if (hit(kindle_btn, e.x, e.y)) return 10;
         if (hit(update_btn, e.x, e.y)) {
-            if (run_update() == 11) return 11;
+            if (run_screen("update") == 11) return 11;
+            draw();
+            continue;
+        }
+        if (hit(apps_btn, e.x, e.y)) {
+            run_screen("apps");
             draw();
             continue;
         }

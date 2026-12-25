@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """inkwell-apps: installs, updates and removes apps from app catalogs.
 
-  inkwell-apps list                    apps for this Kindle, from every catalog
+  inkwell-apps list [--plain]          apps for this Kindle, from every catalog;
+                                       --plain prints id, catalog version, name,
+                                       installed version and reviewed (1 or 0)
+                                       split by tabs, for the Apps screen
   inkwell-apps show ID                 what an app is, where it comes from,
                                        what it needs and every file it writes
   inkwell-apps install ID --yes [--unreviewed] [--expect=DIGEST]
@@ -527,26 +530,41 @@ def show(app_id):
     print("confirm:    " + digest)
 
 
-def list_apps():
+def list_apps(plain):
     installed = records()
+    listed = set()
     for base, reviewed in catalogs():
         try:
             ids = fetch_text(base + "/index").split()
         except Refused:
-            print("cannot read the catalog " + base)
+            print("!\tcannot read the catalog " + base if plain else "cannot read the catalog " + base)
             continue
-        print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
+        if not plain:
+            print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
         for app_id in ids:
             try:
                 m = parse(fetch_text(base + "/" + app_id + "/manifest"))
             except (Refused, ValueError) as e:
-                print("  %-16s bad manifest: %s" % (app_id, e))
+                if not plain:
+                    print("  %-16s bad manifest: %s" % (app_id, e))
                 continue
-            if not fits(m):
+            if not fits(m) or app_id in listed:
                 continue
+            listed.add(app_id)
             r = installed.get(app_id)
-            state = "installed %s" % r["version"] if r else "not installed"
-            print("  %-16s %-14s %s, %s" % (app_id, m["version"], m["name"], state))
+            if plain:
+                print("\t".join([app_id, m["version"], m["name"], r["version"] if r else "", "1" if reviewed else "0"]))
+            else:
+                state = "installed %s" % r["version"] if r else "not installed"
+                print("  %-16s %-14s %s, %s" % (app_id, m["version"], m["name"], state))
+    # Installed apps no catalog offers any more can still be removed.
+    for app_id, r in installed.items():
+        if app_id in listed:
+            continue
+        if plain:
+            print("\t".join([app_id, "", r["name"], r["version"], "1" if r.get("reviewed") else "0"]))
+        else:
+            print("  %-16s %-14s %s, installed, in no catalog" % (app_id, r["version"], r["name"]))
 
 
 def main(argv):
@@ -557,7 +575,7 @@ def main(argv):
     if cmd in ("show", "install", "update", "remove") and len(args) == 2:
         check_id(args[1])  # before any path is built from it
     if cmd == "list":
-        list_apps()
+        list_apps("--plain" in flags)
     elif cmd == "show" and len(args) == 2:
         show(args[1])
     elif cmd in ("install", "update") and len(args) == 2:

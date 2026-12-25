@@ -151,7 +151,7 @@ Books are saved under their title with the ending for their format, preferring E
 
 ## Apps from a catalog
 
-`inkwell-apps` installs, updates and removes apps that are not part of the image, such as Verso or the USB Touchpad. It is a prototype and works only from the terminal or SSH, with Wi-Fi on:
+`inkwell-apps` installs, updates and removes apps that are not part of the image, such as Verso or the USB Touchpad. It is a prototype and needs Wi-Fi. In Settings, tap **Apps** to see the apps for this Kindle. Tap one to read where it comes from, what it needs and every file it writes, then tap **Install**, **Update** or **Remove**. An app from a catalog Inkwell has not reviewed says so above **Install**, and tapping it is your opt-in. The screen runs `inkwell-apps` for every step, so it makes the same checks. The same commands work in the terminal or over SSH:
 
 ```
 inkwell-apps list                 apps for this Kindle, from every catalog
