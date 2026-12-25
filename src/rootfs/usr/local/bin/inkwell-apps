@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """inkwell-apps: installs, updates and removes apps from app catalogs.
 
-  inkwell-apps list                    apps for this Kindle, from every catalog
+  inkwell-apps list [--plain]          apps for this Kindle, from every catalog;
+                                       --plain prints id, catalog version, name,
+                                       installed version and reviewed (1 or 0)
+                                       split by tabs, for the Apps screen
   inkwell-apps show ID                 what an app is, where it comes from,
                                        what it needs and every file it writes
   inkwell-apps install ID --yes [--unreviewed] [--expect=DIGEST]
@@ -82,9 +85,12 @@ def write_atomic(p, text):
     replace_with(p, lambda f: f.write(text.encode()))
 
 
-def fetch(url, out):
-    # curl, as for Inkwell's updates. file:// only under a test root.
-    r = subprocess.run(["curl", "-fsSL", "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
+def fetch(url, out, progress=False):
+    # curl, as for Inkwell's updates. file:// only under a test root. With
+    # progress, curl's bar goes to stderr, ending in a percentage the Apps
+    # screen shows.
+    r = subprocess.run(["curl", "-fSL", "--progress-bar" if progress else "-s",
+                        "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
                         "--max-time", "600", "-o", out, url])
     if r.returncode:
         raise Refused("could not download " + url)
@@ -311,16 +317,24 @@ def stage(m):
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d + "/x")
     plan = []
+    downloads = len(m["file"]) + len(m["archive"])
+
+    def say_downloading(i, url):
+        print("downloading %s (%d of %d)" % (url.rsplit("/", 1)[-1], i + 1, downloads), flush=True)
+
     for i, (dest, mode, digest, url) in enumerate(m["file"]):
         staged = "%s/f%d" % (d, i)
-        fetch(url, staged)
+        say_downloading(i, url)
+        fetch(url, staged, progress=True)
         if sha256(staged) != digest:
             raise Refused("%s does not match its SHA-256" % url)
         plan.append((dest, staged, mode))
     for digest, url in m["archive"]:
-        fetch(url, d + "/archive")
+        say_downloading(len(m["file"]), url)
+        fetch(url, d + "/archive", progress=True)
         if sha256(d + "/archive") != digest:
             raise Refused("%s does not match its SHA-256" % url)
+        print("unpacking", flush=True)
         plan += unpack(d + "/archive", m["extract"], d + "/x")
     seen = set()
     out = []
@@ -485,8 +499,9 @@ def install(app_id, yes, unreviewed, update, expect=None):
     except BaseException:
         shutil.rmtree(sysp(STAGE) + "/" + m["id"], ignore_errors=True)
         raise
+    print("moving %d file%s into place" % (len(plan), "" if len(plan) == 1 else "s"), flush=True)
     commit(m, plan, old, reviewed, base)
-    print("%s %s %s: %d files" % ("updated" if old else "installed", m["name"], m["version"], len(plan)))
+    print("%s %s %s: %d file%s" % ("updated" if old else "installed", m["name"], m["version"], len(plan), "" if len(plan) == 1 else "s"))
 
 
 def remove(app_id):
@@ -527,26 +542,41 @@ def show(app_id):
     print("confirm:    " + digest)
 
 
-def list_apps():
+def list_apps(plain):
     installed = records()
+    listed = set()
     for base, reviewed in catalogs():
         try:
             ids = fetch_text(base + "/index").split()
         except Refused:
-            print("cannot read the catalog " + base)
+            print("!\tcannot read the catalog " + base if plain else "cannot read the catalog " + base)
             continue
-        print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
+        if not plain:
+            print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
         for app_id in ids:
             try:
                 m = parse(fetch_text(base + "/" + app_id + "/manifest"))
             except (Refused, ValueError) as e:
-                print("  %-16s bad manifest: %s" % (app_id, e))
+                if not plain:
+                    print("  %-16s bad manifest: %s" % (app_id, e))
                 continue
-            if not fits(m):
+            if not fits(m) or app_id in listed:
                 continue
+            listed.add(app_id)
             r = installed.get(app_id)
-            state = "installed %s" % r["version"] if r else "not installed"
-            print("  %-16s %-14s %s, %s" % (app_id, m["version"], m["name"], state))
+            if plain:
+                print("\t".join([app_id, m["version"], m["name"], r["version"] if r else "", "1" if reviewed else "0"]))
+            else:
+                state = "installed %s" % r["version"] if r else "not installed"
+                print("  %-16s %-14s %s, %s" % (app_id, m["version"], m["name"], state))
+    # Installed apps no catalog offers any more can still be removed.
+    for app_id, r in installed.items():
+        if app_id in listed:
+            continue
+        if plain:
+            print("\t".join([app_id, "", r["name"], r["version"], "1" if r.get("reviewed") else "0"]))
+        else:
+            print("  %-16s %-14s %s, installed, in no catalog" % (app_id, r["version"], r["name"]))
 
 
 def main(argv):
@@ -557,7 +587,7 @@ def main(argv):
     if cmd in ("show", "install", "update", "remove") and len(args) == 2:
         check_id(args[1])  # before any path is built from it
     if cmd == "list":
-        list_apps()
+        list_apps("--plain" in flags)
     elif cmd == "show" and len(args) == 2:
         show(args[1])
     elif cmd in ("install", "update") and len(args) == 2:

@@ -92,14 +92,6 @@ static void draw(void) {
     flip();
 }
 
-/* curl's progress bar ends in a percentage, such as "#####   45.2%". */
-static int percent_of(const char *line) {
-    const char *p = strrchr(line, '%'), *s = p;
-    if (!p) return -1;
-    while (s > line && ((s[-1] >= '0' && s[-1] <= '9') || s[-1] == '.')) s--;
-    return s < p ? atoi(s) : -1;
-}
-
 /* Runs inkwell-update with one argument and shows each line it prints, and
  * the download's progress, as the message. Returns its exit code. */
 static int helper(const char *arg) {
