@@ -47,7 +47,6 @@
 #include "highlights.h"
 #include "icons.h"
 
-#define HOLD_MS 500 /* how long a finger rests on a word to look it up */
 
 /* ---- the render helper ----------------------------------------------------------- */
 
