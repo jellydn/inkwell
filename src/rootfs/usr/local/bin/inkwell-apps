@@ -85,9 +85,12 @@ def write_atomic(p, text):
     replace_with(p, lambda f: f.write(text.encode()))
 
 
-def fetch(url, out):
-    # curl, as for Inkwell's updates. file:// only under a test root.
-    r = subprocess.run(["curl", "-fsSL", "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
+def fetch(url, out, progress=False):
+    # curl, as for Inkwell's updates. file:// only under a test root. With
+    # progress, curl's bar goes to stderr, ending in a percentage the Apps
+    # screen shows.
+    r = subprocess.run(["curl", "-fSL", "--progress-bar" if progress else "-s",
+                        "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
                         "--max-time", "600", "-o", out, url])
     if r.returncode:
         raise Refused("could not download " + url)
@@ -314,16 +317,24 @@ def stage(m):
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d + "/x")
     plan = []
+    downloads = len(m["file"]) + len(m["archive"])
+
+    def say_downloading(i, url):
+        print("downloading %s (%d of %d)" % (url.rsplit("/", 1)[-1], i + 1, downloads), flush=True)
+
     for i, (dest, mode, digest, url) in enumerate(m["file"]):
         staged = "%s/f%d" % (d, i)
-        fetch(url, staged)
+        say_downloading(i, url)
+        fetch(url, staged, progress=True)
         if sha256(staged) != digest:
             raise Refused("%s does not match its SHA-256" % url)
         plan.append((dest, staged, mode))
     for digest, url in m["archive"]:
-        fetch(url, d + "/archive")
+        say_downloading(len(m["file"]), url)
+        fetch(url, d + "/archive", progress=True)
         if sha256(d + "/archive") != digest:
             raise Refused("%s does not match its SHA-256" % url)
+        print("unpacking", flush=True)
         plan += unpack(d + "/archive", m["extract"], d + "/x")
     seen = set()
     out = []
@@ -488,8 +499,9 @@ def install(app_id, yes, unreviewed, update, expect=None):
     except BaseException:
         shutil.rmtree(sysp(STAGE) + "/" + m["id"], ignore_errors=True)
         raise
+    print("moving %d file%s into place" % (len(plan), "" if len(plan) == 1 else "s"), flush=True)
     commit(m, plan, old, reviewed, base)
-    print("%s %s %s: %d files" % ("updated" if old else "installed", m["name"], m["version"], len(plan)))
+    print("%s %s %s: %d file%s" % ("updated" if old else "installed", m["name"], m["version"], len(plan), "" if len(plan) == 1 else "s"))
 
 
 def remove(app_id):

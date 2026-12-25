@@ -114,6 +114,14 @@ static void toast(const char *msg) {
     refresh(x, y, w + 12, h + 14, WF_GC16, 0, 0);
 }
 
+/* curl's progress bar ends in a percentage, such as "#####   45.2%". */
+static int percent_of(const char *line) {
+    const char *p = strrchr(line, '%'), *s = p;
+    if (!p) return -1;
+    while (s > line && ((s[-1] >= '0' && s[-1] <= '9') || s[-1] == '.')) s--;
+    return s < p ? atoi(s) : -1;
+}
+
 /* ---- keyboard ----------------------------------------------------------- */
 
 enum { K_NONE = 0, K_BACK = -1, K_ENTER = -2, K_SHIFT = -3, K_SYMBOLS = -4, K_SPACE = -5 };

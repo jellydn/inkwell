@@ -2,7 +2,8 @@
  * catalogs (inkwell-apps list --plain). A tap on one shows what inkwell-apps
  * show prints, where it comes from, what it needs and every file it writes,
  * with Install, Update or Remove. Every check is inkwell-apps's own: this
- * screen only asks first and shows the answer. Home picks up a new app
+ * screen only asks first, shows the download and each step as they come,
+ * and shows the answer. Home picks up a new app
  * when Settings closes, as it reads /etc/own/apps again after an app. */
 #include "ui.h"
 #include <sys/wait.h>
@@ -19,9 +20,24 @@ static int nrows, catalog_failed;
 static char message[200], out[8192];
 static rect main_btn, second_btn;
 
+static void show_message(void);
+
+/* One line inkwell-apps printed while live: curl's percentage, or a step
+ * such as "downloading touchpad (1 of 2)", as the message. */
+static void show_progress(const char *line, char *file) {
+    int pct = percent_of(line);
+    if (pct >= 0) snprintf(message, sizeof message, "Downloading %s: %d%%", file, pct);
+    else if (sscanf(line, "downloading %63s", file) == 1) snprintf(message, sizeof message, "Downloading %s", line + 12);
+    else if (!strcmp(line, "unpacking")) snprintf(message, sizeof message, "Unpacking...");
+    else if (!strncmp(line, "moving ", 7)) snprintf(message, sizeof message, "Moving %s...", line + 7);
+    else return;
+    show_message();
+}
+
 /* Runs inkwell-apps with up to three arguments and keeps what it prints,
- * both streams, in out. Returns its exit code. */
-static int helper(const char *a, const char *b, const char *c, const char *d) {
+ * both streams, in out. live shows its progress as it comes. Returns its
+ * exit code. */
+static int helper(int live, const char *a, const char *b, const char *c, const char *d) {
     int fd[2];
     out[0] = 0;
     if (pipe(fd)) return -1;
@@ -34,9 +50,35 @@ static int helper(const char *a, const char *b, const char *c, const char *d) {
         _exit(127);
     }
     close(fd[1]);
-    size_t len = 0;
+    size_t len = 0, start = 0, last = 0;
     ssize_t n;
-    while (pid > 0 && len < sizeof out - 1 && (n = read(fd[0], out + len, sizeof out - 1 - len)) > 0) len += n;
+    char file[64] = "";
+    int last_pct = -1;
+    while (pid > 0 && len < sizeof out - 1 && (n = read(fd[0], out + len, sizeof out - 1 - len)) > 0) {
+        len += n;
+        out[len] = 0;
+        /* curl ends each update of its bar with \r, the steps end with \n. */
+        for (size_t i = start; live && i < len; i++) {
+            if (out[i] != '\n' && out[i] != '\r') continue;
+            char line[200];
+            snprintf(line, sizeof line, "%.*s", (int)(i - start), out + start);
+            last = start;
+            start = i + 1;
+            int pct = percent_of(line);
+            if (pct >= 0 && pct == last_pct) continue; /* each percent drawn once */
+            if (pct >= 0) last_pct = pct;
+            else last_pct = -1;
+            show_progress(line, file);
+        }
+        /* Lines already shown are dropped, so a long download never fills
+         * out and blocks curl. The latest one stays for the message. */
+        if (live && last > 0) {
+            memmove(out, out + last, len - last + 1);
+            len -= last;
+            start -= last;
+            last = 0;
+        }
+    }
     out[len] = 0;
     close(fd[0]);
     int st = 0;
@@ -48,8 +90,8 @@ static int helper(const char *a, const char *b, const char *c, const char *d) {
 static void message_from_out(const char *fallback) {
     char *end = out + strlen(out);
     while (end > out && end[-1] == '\n') *--end = 0;
-    char *line = strrchr(out, '\n');
-    line = line ? line + 1 : out;
+    char *line = out + strlen(out);
+    while (line > out && line[-1] != '\n' && line[-1] != '\r') line--;
     if (!strncmp(line, "inkwell-apps: ", 14)) line += 14;
     snprintf(message, sizeof message, "%s", line[0] ? line : fallback);
     if (message[0] >= 'a' && message[0] <= 'z') message[0] -= 'a' - 'A';
@@ -57,7 +99,7 @@ static void message_from_out(const char *fallback) {
 
 static void load_rows(void) {
     nrows = catalog_failed = 0;
-    helper("list", "--plain", 0, 0);
+    helper(0, "list", "--plain", 0, 0);
     for (char *line = strtok(out, "\n"); line; line = strtok(0, "\n")) {
         if (line[0] == '!') { catalog_failed = 1; continue; }
         char *f[5];
@@ -136,7 +178,7 @@ static void wrap_line(const char *l, int n, void *ctx) {
 static void draw_detail(const entry *e) {
     header(e->name);
     wrap_y = 190;
-    if (e->version[0] && helper("show", e->id, 0, 0) == 0) text_wrap(&f_ui, 26, out, W - 2 * MARGIN, wrap_line, 0);
+    if (e->version[0] && helper(0, "show", e->id, 0, 0) == 0) text_wrap(&f_ui, 26, out, W - 2 * MARGIN, wrap_line, 0);
     else text(&f_ui, 28, MARGIN, wrap_y, "No catalog offers this app now. Remove still works.", 0x60);
     if (!e->reviewed && !e->installed[0]) {
         text(&f_ui_bold, 28, MARGIN, MESSAGE_Y - 300, "Not reviewed by Inkwell.", BLACK);
@@ -160,8 +202,8 @@ static void draw_detail(const entry *e) {
 static void act(const entry *e, const char *cmd) {
     snprintf(message, sizeof message, "%s %s...", !strcmp(cmd, "remove") ? "Removing" : !strcmp(cmd, "update") ? "Updating" : "Installing", e->name);
     show_message();
-    int rc = !strcmp(cmd, "remove") ? helper("remove", e->id, 0, 0)
-                                    : helper(cmd, e->id, "--yes", e->reviewed ? 0 : "--unreviewed");
+    int rc = !strcmp(cmd, "remove") ? helper(1, "remove", e->id, 0, 0)
+                                    : helper(1, cmd, e->id, "--yes", e->reviewed ? 0 : "--unreviewed");
     message_from_out(rc == 0 ? "Done." : "It did not work.");
 }
 
