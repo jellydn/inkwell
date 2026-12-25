@@ -14,6 +14,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 
 
@@ -319,7 +320,7 @@ int main(int argc, char **argv) {
         event e = input_wait((60 - now % 60) * 1000);
         now = time(0);
         if (e.type == EV_NONE) {
-            if (reload_if_changed()) { draw_home(0); continue; }
+            if (drag < 0 && reload_if_changed()) { draw_home(0); continue; }
             draw_status();
             draw_clock();
             refresh(0, 0, W, RULE_Y - 20, WF_GL16, 0, 0);
@@ -328,6 +329,7 @@ int main(int argc, char **argv) {
         if (e.type == EV_POWER) {
             if (slider_dragging) light_finish();
             slider_dragging = coalesce_moves = 0;
+            drag = over = -1;
             sleep_now(); reload_if_changed(); draw_home(1); continue;
         }
         if (e.type == EV_MOVE) {
@@ -400,6 +402,15 @@ int main(int argc, char **argv) {
         drag = over = -1;
         if (from >= 0 && to >= 0 && to != from && abs(e.ux - e.x) + abs(e.uy - e.y) > 80) {
             press_forget();
+            /* Serialize a reorder with the catalog's transaction. Recheck
+             * the list after locking, since an install may just have ended. */
+            int lock = open("/run/inkwell-apps.lock", O_CREAT | O_WRONLY, 0600);
+            if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) {
+                if (lock >= 0) close(lock);
+                draw_home(0);
+                continue;
+            }
+            if (reload_if_changed()) { close(lock); draw_home(0); continue; }
             app moved = apps[from];
             if (from < to) memmove(&apps[from], &apps[from + 1], sizeof *apps * (to - from));
             else memmove(&apps[to + 1], &apps[to], sizeof *apps * (from - to));
@@ -407,6 +418,7 @@ int main(int argc, char **argv) {
             layout();
             save_config();
             apps_changed();
+            close(lock);
             draw_home(0);
             continue;
         }

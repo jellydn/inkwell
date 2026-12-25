@@ -63,8 +63,22 @@ static int helper(int live, const char *const argv[]) {
     size_t len = 0, start = 0, last = 0;
     ssize_t n;
     char file[64] = "";
-    int last_pct = -1;
-    while (pid > 0 && len < sizeof out - 1 && (n = read(fd[0], out + len, sizeof out - 1 - len)) > 0) {
+    int last_pct = -1, truncated = 0;
+    while (pid > 0) {
+        if (len == sizeof out - 1) {
+            if (live) { len = start = last = 0; }
+            else {
+                char discard[1024];
+                n = read(fd[0], discard, sizeof discard);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                truncated = 1;
+                continue;
+            }
+        }
+        n = read(fd[0], out + len, sizeof out - 1 - len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
         len += n;
         out[len] = 0;
         /* curl ends each update of its bar with \r, the steps end with \n. */
@@ -92,8 +106,10 @@ static int helper(int live, const char *const argv[]) {
     out[len] = 0;
     close(fd[0]);
     int st = 0;
-    if (pid > 0) waitpid(pid, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (pid <= 0) return -1;
+    pid_t waited;
+    do { waited = waitpid(pid, &st, 0); } while (waited < 0 && errno == EINTR);
+    return !truncated && waited == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
 /* The last line inkwell-apps printed, without its name, as the message. */
@@ -109,7 +125,7 @@ static void message_from_out(const char *fallback) {
 
 static void load_rows(void) {
     nrows = catalog_failed = 0;
-    helper(0, (const char *[]){"inkwell-apps", "list", "--plain", 0});
+    if (helper(0, (const char *[]){"inkwell-apps", "list", "--plain", 0})) catalog_failed = 1;
     for (char *line = strtok(out, "\n"); line; line = strtok(0, "\n")) {
         if (line[0] == '!') { catalog_failed = 1; continue; }
         char *f[5];
@@ -193,18 +209,19 @@ static void draw_list(void) {
 
 /* What show printed, word-wrapped into screen lines, and what it means. */
 static char lines[MAX_LINES][160];
-static int nlines, shown_ok, shown_unreviewed;
+static int nlines, shown_ok, shown_unreviewed, detail_truncated;
 static char shown_digest[72];
 
 static void keep_line(const char *l, int n, void *ctx) {
     (void)ctx;
-    if (nlines < MAX_LINES) snprintf(lines[nlines++], sizeof lines[0], "%.*s", n, l);
+    if (nlines >= MAX_LINES || n >= (int)sizeof lines[0]) { detail_truncated = 1; return; }
+    snprintf(lines[nlines++], sizeof lines[0], "%.*s", n, l);
 }
 
 /* Runs show once, for this page. Install and update then pass its digest,
  * so a catalog or manifest that changed since is refused. */
 static void read_show(const entry *e) {
-    nlines = shown_ok = shown_unreviewed = 0;
+    nlines = shown_ok = shown_unreviewed = detail_truncated = 0;
     shown_digest[0] = 0;
     if (!e->version[0]) {
         keep_line("No catalog offers this app now. Remove still works.", 51, 0);
@@ -216,6 +233,11 @@ static void read_show(const entry *e) {
     shown_unreviewed = strstr(out, "NOT REVIEWED BY INKWELL") != 0;
     if (!shown_ok) keep_line("Could not read what this app installs, so it cannot be installed now:", 70, 0);
     text_wrap(&f_ui, 26, out, W - 2 * MARGIN, keep_line, 0);
+    if (detail_truncated) {
+        shown_ok = 0;
+        snprintf(lines[nlines < MAX_LINES ? nlines++ : MAX_LINES - 1], sizeof lines[0],
+                 "Review too long. Use inkwell-apps show in Terminal.");
+    }
 }
 
 static void draw_detail(const entry *e, int page) {
