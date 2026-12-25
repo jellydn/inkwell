@@ -2,7 +2,7 @@
 review flags, edition and board filtering, SHA-256 checks, archive
 traversal and links, owned paths, collisions, and that remove and update
 touch only what the record lists. Usage: apps.py <inkwell-apps> <scratch>"""
-import hashlib, io, json, os, stat, subprocess, sys, tarfile, zipfile
+import fcntl, hashlib, io, json, os, stat, subprocess, sys, tarfile, zipfile
 
 TOOL, W = sys.argv[1], sys.argv[2]
 R = W + "/root"
@@ -212,5 +212,81 @@ clash = reader_manifest(reader).replace("id reader", "id reader2").replace("home
 put(R + "/mnt/us/linux/catalogs", (catalog("clash", {"reader2": clash}) + "\n").encode())
 rc, out = run("install", "reader2", "--yes", "--unreviewed")
 check(rc == 1 and "already owns" in out, "a folder another app owns is refused")
+
+# The drive is FAT: another case of the same folder is the same folder.
+upper = clash.replace("id reader2", "id reader3").replace("Reader2|", "Reader3|").replace("/mnt/us/reader", "/mnt/us/READER")
+put(R + "/mnt/us/linux/catalogs", (catalog("upper", {"reader3": upper}) + "\n").encode())
+rc, out = run("install", "reader3", "--yes", "--unreviewed")
+check(rc == 1 and "already owns" in out, "a folder another app owns is refused in another case")
+for owns, why in [("owns /mnt/us/Documents\n", "a reserved folder in another case"),
+                  ("owns /mnt/us/a\nowns /mnt/us/b\n", "two folders on the drive")]:
+    put(R + "/etc/own/catalog", (catalog("own2", {"tp": tp_manifest(extra=owns)}) + "\n").encode())
+    check(run("show", "tp")[0] == 1, "an app may not own " + why)
+
+# An ID is checked before any path is built from it.
+for bad in ("../../etc/own/apps", "Tp", "-x"):
+    rc, out = run("remove", bad)
+    check(rc == 1 and "bad app id" in out, "the id %r is refused" % bad)
+check(rd("/etc/own/apps").startswith(HOME.encode()), "a bad id touches nothing")
+
+# A link left at a fixed temporary name is never followed.
+put(R + "/etc/own/catalog", (reviewed + "\n").encode())
+victim = put(W + "/victim", b"keep")
+os.symlink(victim, R + "/usr/local/apps/tp/touchpad.inkwell-new")
+rc, out = run("install", "tp", "--yes")
+check(rc == 0 and open(victim, "rb").read() == b"keep" and rd("/usr/local/apps/tp/touchpad") == tp,
+      "a link at a temporary name is not written through: " + out)
+os.remove(R + "/usr/local/apps/tp/touchpad.inkwell-new")
+check(not [n for n in os.listdir(R + "/usr/local/apps/tp") if n.startswith(".inkwell-")], "no temporary file is left")
+
+# An update never replaces a file the owner changed after the install.
+v2 = catalog("c3", {"tp": tp_manifest("2")})
+put(R + "/etc/own/catalog", (v2 + "\n").encode())
+put(R + "/usr/local/apps/tp/usb-hid", b"the owner's edit", 0o755)
+rc, out = run("update", "tp", "--yes")
+check(rc == 1 and "changed after it was installed" in out and rd("/usr/local/apps/tp/usb-hid") == b"the owner's edit",
+      "an update refuses to replace a file the owner changed")
+put(R + "/usr/local/apps/tp/usb-hid", hid, 0o755)
+
+# Confirmation binds to the catalog and manifest that show printed.
+rc, out = run("show", "tp")
+digest = [l.split()[1] for l in out.splitlines() if l.startswith("confirm:")]
+check(rc == 0 and len(digest) == 1 and len(digest[0]) == 64, "show prints the digest to confirm")
+rc, out = run("update", "tp", "--yes", "--expect=" + "0" * 64)
+check(rc == 1 and "changed since it was shown" in out and json.loads(rd("/etc/own/installed/tp"))["version"] == "1",
+      "an install of anything but what was shown is refused")
+put(R + "/etc/own/catalog", (catalog("c3b", {"tp": tp_manifest("2")}) + "\n").encode())
+rc, out = run("update", "tp", "--yes", "--expect=" + digest[0])
+check(rc == 1 and "changed since it was shown" in out, "the same manifest from another catalog is another digest")
+put(R + "/etc/own/catalog", (v2 + "\n").encode())
+rc, out = run("update", "tp", "--yes", "--expect=" + digest[0])
+check(rc == 0 and json.loads(rd("/etc/own/installed/tp"))["version"] == "2", "the shown manifest installs: " + out)
+
+# One install, update or remove at a time.
+os.makedirs(R + "/run", exist_ok=True)
+with open(R + "/run/inkwell-apps.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    rc, out = run("remove", "tp")
+check(rc == 1 and "another inkwell-apps is running" in out and os.path.exists(R + "/etc/own/installed/tp"),
+      "a second inkwell-apps waits for the lock")
+
+# Remove checks every recorded path against the app's folders.
+rec = json.loads(rd("/etc/own/installed/tp"))
+rec["files"]["/etc/own/apps"] = sha(rd("/etc/own/apps"))
+put(R + "/etc/own/installed/tp", json.dumps(rec).encode())
+rc, out = run("remove", "tp")
+check(rc == 0 and os.path.exists(R + "/etc/own/apps") and not os.path.exists(R + "/usr/local/apps/tp/touchpad"),
+      "remove never deletes a recorded path outside the app's folders")
+
+# A record left by a power cut during an update has both hashes, and
+# remove still finds a file that is still the old version.
+check(run("install", "tp", "--yes")[0] == 0, "install again")
+rec = json.loads(rd("/etc/own/installed/tp"))
+rec["state"] = "installing"
+rec["old_files"] = {"/usr/local/apps/tp/touchpad": [sha(tp)]}
+rec["files"]["/usr/local/apps/tp/touchpad"] = sha(b"the new version, never written")
+put(R + "/etc/own/installed/tp", json.dumps(rec).encode())
+rc, out = run("remove", "tp")
+check(rc == 0 and not os.path.exists(R + "/usr/local/apps/tp/touchpad"), "remove finds a file by its old hash")
 
 print("PASS apps: %d checks" % checks)
