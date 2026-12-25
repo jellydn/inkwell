@@ -4,6 +4,8 @@ The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of fre
 
 **Reading and reliability updates.** Books adds global reading defaults, optional font and dictionary downloads, configurable dictionary lookup card text size and font, long-press lookup within dictionary entries, and a keyboard typing fix. Faster DHCP polling improves reconnects. The image now bundles base-package upgrades needed by the current Alpine index, and shutdown retries releasing the image before rebooting.
 
+**Optional app catalogs (beta).** Settings has an Apps screen to review, install, update and remove compatible apps from catalogs you explicitly add. The image includes no reviewed catalog yet. Apps run as root; the screen shows their source and requested permissions before installation. Quill and the games remain bundled.
+
 **Install for the first time**
 
 1. Unzip the file and copy both folders to the top of the Kindle's drive. Let your computer merge `documents`.
