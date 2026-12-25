@@ -2,7 +2,7 @@ The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of fre
 
 **Sleep screen updates.** Settings can choose the night sky, Dashboard, or an owner-supplied script that draws images. The PW4 edition also adds optional RTC-based refresh while suspended, off by default. Wi-Fi shutdown and startup polls more frequently on PW4 while retaining the existing timeouts. These features are available in beta; hardware validation of the final image is pending.
 
-**Reading and reliability updates.** Books adds global reading defaults, optional font and dictionary downloads, configurable dictionary lookup card text size and font, and a keyboard typing fix. Faster DHCP polling improves reconnects. The image now bundles base-package upgrades needed by the current Alpine index, and shutdown retries releasing the image before rebooting.
+**Reading and reliability updates.** Books adds global reading defaults, optional font and dictionary downloads, configurable dictionary lookup card text size and font, long-press lookup within dictionary entries, and a keyboard typing fix. Faster DHCP polling improves reconnects. The image now bundles base-package upgrades needed by the current Alpine index, and shutdown retries releasing the image before rebooting.
 
 **Install for the first time**
 
