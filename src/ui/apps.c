@@ -1,16 +1,25 @@
 /* apps: Settings' Apps screen. Lists the apps for this Kindle from the
- * catalogs (inkwell-apps list --plain). A tap on one shows what inkwell-apps
- * show prints, where it comes from, what it needs and every file it writes,
- * with Install, Update or Remove. Every check is inkwell-apps's own: this
- * screen only asks first, shows the download and each step as they come,
- * and shows the answer. Home picks up a new app
- * when Settings closes, as it reads /etc/own/apps again after an app. */
+ * catalogs (inkwell-apps list --plain), a page at a time. A tap on one shows
+ * all of what inkwell-apps show prints, in pages: where it comes from, what
+ * it needs and every file it writes. Install or Update shows only on the
+ * last page, and only when show worked; it passes show's confirm digest
+ * with --expect, so only that exact manifest from that catalog installs,
+ * and trust comes from show's own catalog line. Every check is
+ * inkwell-apps's own: this screen asks first, shows each step as it comes,
+ * and shows the answer. Home picks up a new app when Settings closes, as
+ * it reads /etc/own/apps again after an app. */
 #include "ui.h"
 #include <sys/wait.h>
 
 #define HELPER "/usr/local/bin/inkwell-apps"
-#define MAX_ROWS 8
+#define MAX_ROWS 64
+#define PAGE_ROWS 7
 #define LIST_Y 290
+#define PAGER_Y 1130
+#define DETAIL_Y 190
+#define DETAIL_LINE 38
+#define DETAIL_LINES 18
+#define MAX_LINES 300
 #define ROW_H 118
 #define MESSAGE_Y (H - 190)
 
@@ -18,7 +27,8 @@ typedef struct { char id[48], version[32], name[64], installed[32]; int reviewed
 static entry rows[MAX_ROWS];
 static int nrows, catalog_failed;
 static char message[200], out[8192];
-static rect main_btn, second_btn;
+static rect main_btn, second_btn, prev_btn, next_btn;
+static int list_page;
 
 static void show_message(void);
 
@@ -34,10 +44,10 @@ static void show_progress(const char *line, char *file) {
     show_message();
 }
 
-/* Runs inkwell-apps with up to three arguments and keeps what it prints,
+/* Runs inkwell-apps with argv (argv[0] is its name) and keeps what it prints,
  * both streams, in out. live shows its progress as it comes. Returns its
  * exit code. */
-static int helper(int live, const char *a, const char *b, const char *c, const char *d) {
+static int helper(int live, const char *const argv[]) {
     int fd[2];
     out[0] = 0;
     if (pipe(fd)) return -1;
@@ -46,7 +56,7 @@ static int helper(int live, const char *a, const char *b, const char *c, const c
         dup2(fd[1], 1);
         dup2(fd[1], 2);
         for (int i = 3; i < 256; i++) close(i);
-        execl(HELPER, "inkwell-apps", a, b, c, d, (char *)0);
+        execv(HELPER, (char *const *)argv);
         _exit(127);
     }
     close(fd[1]);
@@ -99,7 +109,7 @@ static void message_from_out(const char *fallback) {
 
 static void load_rows(void) {
     nrows = catalog_failed = 0;
-    helper(0, "list", "--plain", 0, 0);
+    helper(0, (const char *[]){"inkwell-apps", "list", "--plain", 0});
     for (char *line = strtok(out, "\n"); line; line = strtok(0, "\n")) {
         if (line[0] == '!') { catalog_failed = 1; continue; }
         char *f[5];
@@ -118,6 +128,8 @@ static void load_rows(void) {
         snprintf(e->installed, sizeof e->installed, "%s", f[3]);
         e->reviewed = f[4][0] == '1';
     }
+    int pages = (nrows + PAGE_ROWS - 1) / PAGE_ROWS;
+    if (list_page >= pages) list_page = pages ? pages - 1 : 0;
 }
 
 static int has_update(const entry *e) { return e->installed[0] && e->version[0] && strcmp(e->installed, e->version); }
@@ -134,14 +146,27 @@ static void show_message(void) {
     refresh(0, MESSAGE_Y - 10, W, 70, WF_GL16, 0, 0);
 }
 
+/* Previous and Next, with "Page 2 of 3" between, when there is more than
+ * one page. */
+static void draw_pager(int y, int page, int pages) {
+    prev_btn = next_btn = (rect){0, 0, 0, 0};
+    if (pages < 2) return;
+    char buf[32];
+    if (page > 0) { prev_btn = (rect){MARGIN, y, 260, 80}; pill(prev_btn, "Previous", 0); }
+    if (page < pages - 1) { next_btn = (rect){W - MARGIN - 260, y, 260, 80}; pill(next_btn, "Next", 0); }
+    snprintf(buf, sizeof buf, "Page %d of %d", page + 1, pages);
+    text_center(&f_ui, 28, W / 2, y + 22, buf, 0x60);
+}
+
 static void draw_list(void) {
     char buf[120], fit[120];
     header("Apps");
     text(&f_ui, 28, MARGIN, 190, "Apps from the catalogs, for this Kindle.", 0x60);
     text(&f_ui, 28, MARGIN, 232, "Tap one to see what it installs.", 0x60);
-    for (int i = 0; i < nrows; i++) {
+    for (int i = 0; i < nrows; i++) rows[i].r = (rect){0, 0, 0, 0};
+    for (int i = list_page * PAGE_ROWS; i < nrows && i < (list_page + 1) * PAGE_ROWS; i++) {
         entry *e = &rows[i];
-        int y = LIST_Y + i * ROW_H;
+        int y = LIST_Y + (i % PAGE_ROWS) * ROW_H;
         e->r = (rect){MARGIN, y, W - 2 * MARGIN, ROW_H - 12};
         rrect_line(e->r.x, e->r.y, e->r.w, e->r.h, 20, 3, BLACK);
         text_fit(&f_ui_bold, 34, e->name, W - 2 * MARGIN - 300, fit, sizeof fit);
@@ -156,6 +181,7 @@ static void draw_list(void) {
         const char *state = !e->installed[0] ? "Not installed" : has_update(e) ? "Update" : "Installed";
         text_right(&f_ui_bold, 28, W - MARGIN - 30, y + 38, state, e->installed[0] ? BLACK : 0x60);
     }
+    draw_pager(PAGER_Y, list_page, (nrows + PAGE_ROWS - 1) / PAGE_ROWS);
     if (!nrows && !message[0])
         snprintf(message, sizeof message, catalog_failed ? "Could not read the catalogs. Is Wi-Fi on?"
                                                          : "No catalog offers an app for this Kindle.");
@@ -165,66 +191,102 @@ static void draw_list(void) {
     flip_flash();
 }
 
-static int wrap_y;
-static void wrap_line(const char *l, int n, void *ctx) {
+/* What show printed, word-wrapped into screen lines, and what it means. */
+static char lines[MAX_LINES][160];
+static int nlines, shown_ok, shown_unreviewed;
+static char shown_digest[72];
+
+static void keep_line(const char *l, int n, void *ctx) {
     (void)ctx;
-    char b[256];
-    if (wrap_y > MESSAGE_Y - 330) return;
-    snprintf(b, sizeof b, "%.*s", n, l);
-    text(&f_ui, 26, MARGIN, wrap_y, wrap_y > MESSAGE_Y - 370 ? "..." : b, BLACK);
-    wrap_y += 38;
+    if (nlines < MAX_LINES) snprintf(lines[nlines++], sizeof lines[0], "%.*s", n, l);
 }
 
-static void draw_detail(const entry *e) {
-    header(e->name);
-    wrap_y = 190;
-    if (e->version[0] && helper(0, "show", e->id, 0, 0) == 0) text_wrap(&f_ui, 26, out, W - 2 * MARGIN, wrap_line, 0);
-    else text(&f_ui, 28, MARGIN, wrap_y, "No catalog offers this app now. Remove still works.", 0x60);
-    if (!e->reviewed && !e->installed[0]) {
-        text(&f_ui_bold, 28, MARGIN, MESSAGE_Y - 300, "Not reviewed by Inkwell.", BLACK);
-        text(&f_ui, 28, MARGIN, MESSAGE_Y - 260, "Install it only if you trust where it comes from.", BLACK);
+/* Runs show once, for this page. Install and update then pass its digest,
+ * so a catalog or manifest that changed since is refused. */
+static void read_show(const entry *e) {
+    nlines = shown_ok = shown_unreviewed = 0;
+    shown_digest[0] = 0;
+    if (!e->version[0]) {
+        keep_line("No catalog offers this app now. Remove still works.", 51, 0);
+        return;
     }
-    main_btn = (rect){MARGIN, MESSAGE_Y - 200, W - 2 * MARGIN, 100};
-    second_btn = (rect){0, 0, 0, 0};
-    if (!e->installed[0]) pill(main_btn, "Install", 1);
-    else if (has_update(e)) {
-        int bw = (W - 2 * MARGIN - 40) / 2;
-        main_btn.w = bw;
-        second_btn = (rect){MARGIN + bw + 40, main_btn.y, bw, 100};
+    int rc = helper(0, (const char *[]){"inkwell-apps", "show", e->id, 0});
+    const char *c = strstr(out, "\nconfirm:");
+    if (rc == 0 && c && sscanf(c + 9, " %64[0-9a-f]", shown_digest) == 1 && strlen(shown_digest) == 64) shown_ok = 1;
+    shown_unreviewed = strstr(out, "NOT REVIEWED BY INKWELL") != 0;
+    if (!shown_ok) keep_line("Could not read what this app installs, so it cannot be installed now:", 70, 0);
+    text_wrap(&f_ui, 26, out, W - 2 * MARGIN, keep_line, 0);
+}
+
+static void draw_detail(const entry *e, int page) {
+    int pages = (nlines + DETAIL_LINES - 1) / DETAIL_LINES, last = page >= pages - 1;
+    header(e->name);
+    for (int i = page * DETAIL_LINES; i < nlines && i < (page + 1) * DETAIL_LINES; i++)
+        text(&f_ui, 26, MARGIN, DETAIL_Y + (i % DETAIL_LINES) * DETAIL_LINE, lines[i], BLACK);
+    draw_pager(DETAIL_Y + DETAIL_LINES * DETAIL_LINE + 10, page, pages);
+    main_btn = second_btn = (rect){0, 0, 0, 0};
+    int can_add = shown_ok && (!e->installed[0] || has_update(e));
+    if (last && can_add && shown_unreviewed) {
+        text(&f_ui_bold, 28, MARGIN, MESSAGE_Y - 300, "Not reviewed by Inkwell.", BLACK);
+        text(&f_ui, 28, MARGIN, MESSAGE_Y - 260, e->installed[0] ? "Update it only if you trust where it comes from."
+                                                                 : "Install it only if you trust where it comes from.", BLACK);
+    }
+    rect full = {MARGIN, MESSAGE_Y - 200, W - 2 * MARGIN, 100};
+    int bw = (W - 2 * MARGIN - 40) / 2;
+    if (!last) {
+        text(&f_ui, 28, MARGIN, full.y + 30, "Read every page to install.", 0x60);
+    } else if (!e->installed[0]) {
+        if (can_add) { main_btn = full; pill(main_btn, "Install", 1); }
+    } else if (can_add) {
+        main_btn = (rect){MARGIN, full.y, bw, 100};
+        second_btn = (rect){MARGIN + bw + 40, full.y, bw, 100};
         pill(main_btn, "Update", 1);
         pill(second_btn, "Remove", 0);
-    } else pill(main_btn, "Remove", 0);
+    } else {
+        second_btn = full;
+        pill(second_btn, "Remove", 0);
+    }
     draw_message();
     flip_flash();
 }
 
-/* Installs, updates or removes e, then shows what inkwell-apps said. */
+/* Installs or updates e as show described it, or removes it, then shows
+ * what inkwell-apps said. */
 static void act(const entry *e, const char *cmd) {
+    char expect[96];
     snprintf(message, sizeof message, "%s %s...", !strcmp(cmd, "remove") ? "Removing" : !strcmp(cmd, "update") ? "Updating" : "Installing", e->name);
     show_message();
-    int rc = !strcmp(cmd, "remove") ? helper(1, "remove", e->id, 0, 0)
-                                    : helper(1, cmd, e->id, "--yes", e->reviewed ? 0 : "--unreviewed");
+    snprintf(expect, sizeof expect, "--expect=%s", shown_digest);
+    int rc = !strcmp(cmd, "remove")
+        ? helper(1, (const char *[]){"inkwell-apps", "remove", e->id, 0})
+        : helper(1, (const char *[]){"inkwell-apps", cmd, e->id, "--yes", expect, shown_unreviewed ? "--unreviewed" : 0, 0});
     message_from_out(rc == 0 ? "Done." : "It did not work.");
 }
 
-/* One app's page. Returns after Back or an action. */
+/* One app's pages. Returns after Back or an action. */
 static void detail(int i) {
     entry e = rows[i];
+    int page = 0;
     message[0] = 0;
-    draw_detail(&e);
+    read_show(&e);
+    draw_detail(&e, page);
     for (;;) {
         event ev = input_wait(-1);
-        if (ev.type == EV_POWER) { sleep_now(); draw_detail(&e); continue; }
+        if (ev.type == EV_POWER) { sleep_now(); draw_detail(&e, page); continue; }
         if (ev.type == EV_DOWN) {
             if (hit(back_btn, ev.x, ev.y)) press_on(back_btn);
             else if (hit(main_btn, ev.x, ev.y)) press_on(main_btn);
             else if (hit(second_btn, ev.x, ev.y)) press_on(second_btn);
+            else if (hit(prev_btn, ev.x, ev.y)) press_on(prev_btn);
+            else if (hit(next_btn, ev.x, ev.y)) press_on(next_btn);
             continue;
         }
         if (ev.type != EV_TAP) continue;
         press_forget();
         if (hit(back_btn, ev.x, ev.y)) { message[0] = 0; return; }
-        if (hit(main_btn, ev.x, ev.y)) { act(&e, !e.installed[0] ? "install" : has_update(&e) ? "update" : "remove"); break; }
+        if (hit(prev_btn, ev.x, ev.y)) { draw_detail(&e, --page); continue; }
+        if (hit(next_btn, ev.x, ev.y)) { draw_detail(&e, ++page); continue; }
+        if (hit(main_btn, ev.x, ev.y)) { act(&e, e.installed[0] ? "update" : "install"); break; }
         if (hit(second_btn, ev.x, ev.y)) { act(&e, "remove"); break; }
         press_off();
     }
@@ -246,12 +308,16 @@ int main(void) {
         if (e.type == EV_POWER) return 0;
         if (e.type == EV_DOWN) {
             if (hit(back_btn, e.x, e.y)) press_on(back_btn);
+            else if (hit(prev_btn, e.x, e.y)) press_on(prev_btn);
+            else if (hit(next_btn, e.x, e.y)) press_on(next_btn);
             else for (int i = 0; i < nrows; i++) if (hit(rows[i].r, e.x, e.y)) press_on(rows[i].r);
             continue;
         }
         if (e.type != EV_TAP) continue;
         press_forget();
         if (hit(back_btn, e.x, e.y)) return 0;
+        if (hit(prev_btn, e.x, e.y)) { list_page--; message[0] = 0; draw_list(); continue; }
+        if (hit(next_btn, e.x, e.y)) { list_page++; message[0] = 0; draw_list(); continue; }
         int i = 0;
         while (i < nrows && !hit(rows[i].r, e.x, e.y)) i++;
         if (i == nrows) { press_off(); continue; }
