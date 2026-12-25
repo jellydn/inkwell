@@ -4,6 +4,8 @@
  * 10, 11 or 12 (Settings does) asks own-init for the stock Kindle UI, a
  * reboot or power off, so home exits with that code. Dragging an app onto
  * another place moves it there, and the order is saved to /etc/own/apps.
+ * When the file changes (inkwell-apps installs or removes an app), home
+ * reads it again at the next minute, wake, tap, or app exit.
  * A tap on the clock flashes the screen clean. */
 #include "ui.h"
 #include <signal.h>
@@ -117,6 +119,28 @@ static void layout(void) {
     slider_x0 = MARGIN + 90;
     slider_x1 = W - MARGIN - 130;
     slider_r = (rect){MARGIN, SLIDER_Y - 20, W - 2 * MARGIN, SLIDER_H + 40};
+}
+
+/* The apps file as home last read or wrote it. inkwell-apps replaces the
+ * file while home runs, so a changed stamp means the list on screen is old. */
+static struct stat apps_seen;
+
+static int apps_changed(void) {
+    struct stat s = {0};
+    stat("/etc/own/apps", &s);
+    int changed = s.st_ino != apps_seen.st_ino || s.st_size != apps_seen.st_size ||
+                  s.st_mtim.tv_sec != apps_seen.st_mtim.tv_sec || s.st_mtim.tv_nsec != apps_seen.st_mtim.tv_nsec;
+    apps_seen = s;
+    return changed;
+}
+
+/* Reads the list again if the file changed. Returns 1 when it did. */
+static int reload_if_changed(void) {
+    if (!apps_changed()) return 0;
+    napps = 0;
+    load_config();
+    layout();
+    return 1;
 }
 
 /* ---- drawing ------------------------------------------------------------------ */
@@ -283,6 +307,7 @@ int main(int argc, char **argv) {
     /* home --sleep-preview draws the sleep screen without suspending */
     if (argc > 1 && strcmp(argv[1], "--sleep-preview") == 0) { draw_night(); refresh_all(); return 0; }
     input_open();
+    apps_changed();
     load_config();
     layout();
     lock_now(-1); /* the passcode, if one is set, before anything shows */
@@ -294,6 +319,7 @@ int main(int argc, char **argv) {
         event e = input_wait((60 - now % 60) * 1000);
         now = time(0);
         if (e.type == EV_NONE) {
+            if (reload_if_changed()) { draw_home(0); continue; }
             draw_status();
             draw_clock();
             refresh(0, 0, W, RULE_Y - 20, WF_GL16, 0, 0);
@@ -302,7 +328,7 @@ int main(int argc, char **argv) {
         if (e.type == EV_POWER) {
             if (slider_dragging) light_finish();
             slider_dragging = coalesce_moves = 0;
-            sleep_now(); draw_home(1); continue;
+            sleep_now(); reload_if_changed(); draw_home(1); continue;
         }
         if (e.type == EV_MOVE) {
             if (slider_dragging) {
@@ -366,6 +392,9 @@ int main(int argc, char **argv) {
         }
         /* a tap on the clock redraws everything with a flash, to clear ghosting */
         if (advanced_display() && e.y < RULE_Y && e.uy < RULE_Y) { draw_home(1); continue; }
+        /* The list changed under the finger: show the new one and act on
+         * nothing, so a drag does not write the old list back. */
+        if (reload_if_changed()) { drag = over = -1; press_forget(); draw_home(0); continue; }
         /* lifted on another place, well away from where it landed: a move */
         int to = app_at(e.ux, e.uy), from = drag;
         drag = over = -1;
@@ -377,6 +406,7 @@ int main(int argc, char **argv) {
             apps[to] = moved;
             layout();
             save_config();
+            apps_changed();
             draw_home(0);
             continue;
         }
@@ -388,6 +418,7 @@ int main(int argc, char **argv) {
             launched = 1;
             int rc = run_app(&apps[i]);
             if (rc >= 10 && rc <= 12) return rc;
+            reload_if_changed();
             draw_home(0);
             break;
         }
