@@ -85,25 +85,29 @@ def write_atomic(p, text):
     replace_with(p, lambda f: f.write(text.encode()))
 
 
-def fetch(url, out, progress=False):
+def fetch(url, out, progress=False, limit=None):
     # curl, as for Inkwell's updates. file:// only under a test root. With
     # progress, curl's bar goes to stderr, ending in a percentage the Apps
     # screen shows.
-    r = subprocess.run(["curl", "-fSL", "--progress-bar" if progress else "-s",
+    size_args = ["--max-filesize", str(limit)] if limit is not None else []
+    r = subprocess.run(["curl", "-fSL", "--globoff", "--progress-bar" if progress else "-s", *size_args,
                         "--proto", "=https,file" if ROOT else "=https", "--proto-redir", "=https",
-                        "--max-time", "600", "-o", out, url])
+                        "--max-time", "600", "-o", out, "--", url])
     if r.returncode:
         raise Refused("could not download " + url)
 
 
 def fetch_text(url):
-    os.makedirs(sysp(STAGE), exist_ok=True)
-    tmp = sysp(STAGE) + "/.text"
-    fetch(url, tmp)
-    with open(tmp) as f:
-        text = f.read()
-    os.remove(tmp)
-    return text
+    # Concurrent list/show operations must not share a download name.
+    os.makedirs(sysp("/run"), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=sysp("/run"), prefix="inkwell-catalog-") as tmp:
+        path = tmp + "/text"
+        fetch(url, path, limit=1024 * 1024)
+        with open(path, encoding="utf-8") as f:
+            text = f.read(1024 * 1024 + 1)
+        if len(text) > 1024 * 1024:
+            raise Refused("catalog text exceeds 1 MiB")
+        return text
 
 
 def sha256(path):
@@ -136,9 +140,13 @@ def parse(text):
         raise Refused("not an inkwell-app %d manifest" % FORMAT)
     m = {"file": [], "archive": [], "extract": [], "owns": [], "needs": [], "home": None}
     for line in lines[1:]:
+        if any(ord(c) < 32 or ord(c) == 127 for c in line):
+            raise Refused("control character in manifest")
         key, _, rest = line.partition(" ")
         rest = rest.strip()
         if key in SINGLE:
+            if key in m:
+                raise Refused("duplicate manifest field: " + key)
             m[key] = rest
         elif key == "file":  # dest mode sha256 url
             dest, mode, digest, url = rest.split()
@@ -164,6 +172,10 @@ def parse(text):
         raise Refused("one archive, with extract lines")
     if m["home"] and (m["home"].count("|") != 2 or "\n" in m["home"]):
         raise Refused("bad home line")
+    if m["home"]:
+        label, icon, command = m["home"].split("|")
+        if not label or label.startswith("#") or not command or any(len(v.encode()) >= n for v, n in ((label, 32), (icon, 16), (command, 200))):
+            raise Refused("home line exceeds the launcher's field limits")
     m["roots"] = owned_roots(m)
     return m
 
@@ -188,7 +200,7 @@ def checked_roots(app_id, roots):
         if r == own or r in out:
             continue
         if (len(parts) != 3 or parts[:2] != ["mnt", "us"] or parts[2].lower() in DRIVE_RESERVED
-                or parts[2].startswith(".") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*", parts[2])):
+                or parts[2].endswith((".", " ")) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*", parts[2])):
             raise Refused("an app may own /usr/local/apps/ID or one folder on the drive, not " + r)
         if len(out) > 1:
             raise Refused("an app may own only one folder on the drive")
@@ -235,13 +247,21 @@ def fits(m):
 
 
 def record(app_id):
+    check_id(app_id)
     text = read(INSTALLED + "/" + app_id)
     return json.loads(text) if text else None
 
 
 def records():
     d = sysp(INSTALLED)
-    return {n: record(n) for n in sorted(os.listdir(d))} if os.path.isdir(d) else {}
+    out = {}
+    if os.path.isdir(d):
+        for n in sorted(os.listdir(d)):
+            if re.fullmatch(ID_RE, n):
+                rec = record(n)
+                if rec is not None:
+                    out[n] = rec
+    return out
 
 
 def safe_dest(p, roots):
@@ -250,6 +270,8 @@ def safe_dest(p, roots):
         raise Refused("bad path " + p)
     if any(part in ("", ".", "..") for part in p.split("/")[1:]):
         raise Refused("bad path " + p)
+    if p.startswith(DRIVE) and any(part.endswith((".", " ")) or "~" in part for part in p[len(DRIVE):].split("/")):
+        raise Refused("ambiguous FAT path " + p)
     if not any(p.startswith(r) or (r.startswith(DRIVE) and p.lower().startswith(r.lower())) for r in roots):
         raise Refused(p + " is outside the folders this app owns")
     # No folder on the way may be a link that leads somewhere else.
@@ -340,9 +362,12 @@ def stage(m):
     out = []
     for dest, staged, mode in plan:
         safe_dest(dest, m["roots"])
-        if dest in seen:
+        key = dest.casefold() if dest.startswith(DRIVE) else dest
+        if key in seen:
             raise Refused("two files go to " + dest)
-        seen.add(dest)
+        if any(key.startswith(p + "/") or p.startswith(key + "/") for p in seen):
+            raise Refused("a payload file is also a directory: " + dest)
+        seen.add(key)
         out.append((dest, staged, mode & 0o755, sha256(staged)))
     return out
 
@@ -372,7 +397,7 @@ def check_collisions(m, plan, old):
         if other_id == m["id"]:
             continue
         for root in m["roots"]:
-            for theirs in r["roots"]:
+            for theirs in record_roots(other_id, r):
                 if same_root(root, theirs):
                     raise Refused("%s already owns %s" % (other_id, theirs))
     for dest, _, _, _ in plan:
@@ -384,12 +409,17 @@ def check_collisions(m, plan, old):
             raise Refused(dest + " changed after it was installed; move it away first")
     if m["home"]:
         label, _, command = m["home"].split("|")
+        count = 0
         for line in home_lines():
             if old and line == old.get("home"):
                 continue
             parts = line.split("|")
-            if not line.startswith("#") and len(parts) >= 3 and (parts[0] == label or parts[2] == command):
-                raise Refused("the home screen already has " + line)
+            if not line.startswith("#") and len(parts) >= 3:
+                count += 1
+                if parts[0] == label or parts[2] == command:
+                    raise Refused("the home screen already has " + line)
+        if count >= 20:
+            raise Refused("home has 20 apps; make room before installing")
 
 
 def commit(m, plan, old, reviewed, base):
@@ -399,7 +429,9 @@ def commit(m, plan, old, reviewed, base):
     if old:  # a power cut part way leaves both sets recorded, so remove still finds them
         rec["old_files"] = {d: sorted(h) for d, h in recorded(old).items()}
         rec["old_roots"] = sorted(set(old["roots"]) | set(old.get("old_roots", [])))
+        rec["old_home"] = old.get("home")
     write_atomic(INSTALLED + "/" + m["id"], json.dumps(rec, indent=1))
+    os.sync()  # persist the recovery record before changing any payload
     for dest, staged, mode, _ in plan:
         def copy(f, staged=staged):
             with open(staged, "rb") as src:
@@ -418,6 +450,8 @@ def commit(m, plan, old, reviewed, base):
     write_atomic(APPS, "\n".join(lines) + "\n")
     rec.pop("old_files", None)
     rec.pop("old_roots", None)
+    rec.pop("old_home", None)
+    os.sync()  # persist payload and home line before declaring success
     rec["state"] = "installed"
     write_atomic(INSTALLED + "/" + m["id"], json.dumps(rec, indent=1))
     shutil.rmtree(sysp(STAGE) + "/" + m["id"], ignore_errors=True)
@@ -477,6 +511,8 @@ class Lock:
 
 def install(app_id, yes, unreviewed, update, expect=None):
     old = record(app_id)
+    if old and old.get("state") != "installed":
+        raise Refused("an interrupted install must be removed before retrying")
     if old and not update and old.get("state") == "installed":
         raise Refused(app_id + " is installed; use update")
     if update and not old:
@@ -512,8 +548,9 @@ def remove(app_id):
     for dest, digests in recorded(old).items():
         delete_file(dest, digests, roots)
     prune(roots)
-    if old.get("home"):
-        write_atomic(APPS, "\n".join(l for l in home_lines() if l != old["home"]) + "\n")
+    homes = {old.get("home"), old.get("old_home")} - {None}
+    if homes:
+        write_atomic(APPS, "\n".join(l for l in home_lines() if l not in homes) + "\n")
     os.remove(sysp(INSTALLED + "/" + app_id))
     os.sync()
     print("removed " + old["name"])
@@ -555,7 +592,10 @@ def list_apps(plain):
             print("%s%s" % (base, "" if reviewed else "  (not reviewed by Inkwell)"))
         for app_id in ids:
             try:
+                check_id(app_id)
                 m = parse(fetch_text(base + "/" + app_id + "/manifest"))
+                if m["id"] != app_id:
+                    raise Refused("the manifest's id is not " + app_id)
             except (Refused, ValueError) as e:
                 if not plain:
                     print("  %-16s bad manifest: %s" % (app_id, e))
@@ -614,6 +654,6 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (Refused, ValueError) as e:
+    except (Refused, ValueError, OSError) as e:
         print("inkwell-apps: %s" % e, file=sys.stderr)
         sys.exit(1)

@@ -298,8 +298,32 @@ rec = json.loads(rd("/etc/own/installed/tp"))
 rec["state"] = "installing"
 rec["old_files"] = {"/usr/local/apps/tp/touchpad": [sha(tp)]}
 rec["files"]["/usr/local/apps/tp/touchpad"] = sha(b"the new version, never written")
+rec["old_home"] = rec["home"]
+rec["home"] = "New Touch|touchpad|/usr/local/apps/tp/touchpad"
 put(R + "/etc/own/installed/tp", json.dumps(rec).encode())
+check(run("update", "tp", "--yes")[0] == 1, "an interrupted update must be removed before retry")
 rc, out = run("remove", "tp")
 check(rc == 0 and not os.path.exists(R + "/usr/local/apps/tp/touchpad"), "remove finds a file by its old hash")
+check(rec["old_home"].encode() not in rd("/etc/own/apps"), "remove clears the old home line after an interrupted update")
+
+# FAT aliases must never refer to two payloads or reserved folders.
+put(R + "/etc/own/catalog", (catalog("dot", {"tp": tp_manifest(extra="owns /mnt/us/Documents.\n")}) + "\n").encode())
+check(run("show", "tp")[0] == 1, "a trailing dot may not alias a reserved folder")
+case_files = [("/mnt/us/touch/Run", "755", tp, "touchpad"), ("/mnt/us/touch/run", "755", hid, "usb-hid")]
+put(R + "/etc/own/catalog", (catalog("fat", {"tp": tp_manifest(files=case_files, extra="owns /mnt/us/touch\n")}) + "\n").encode())
+rc, out = run("install", "tp", "--yes")
+check(rc == 1 and "two files go to" in out, "case variants of a FAT file collide")
+
+# A stale temporary record from a power cut is ignored.
+put(R + "/etc/own/installed/.inkwell-stale", b"unfinished")
+put(R + "/etc/own/catalog", (reviewed + "\n").encode())
+check(run("list", "--plain")[0] == 0, "temporary record names are ignored")
+
+# Home has room for twenty icons; do not silently install an invisible app.
+before = rd("/etc/own/apps")
+put(R + "/etc/own/apps", b"".join(("App%d|book|/bin/a%d\n" % (i, i)).encode() for i in range(20)))
+rc, out = run("install", "tp", "--yes")
+check(rc == 1 and "home has 20 apps" in out, "a full home refuses another icon")
+put(R + "/etc/own/apps", before)
 
 print("PASS apps: %d checks" % checks)
