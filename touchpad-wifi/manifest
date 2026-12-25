@@ -1,0 +1,13 @@
+inkwell-app 1
+id touchpad-wifi
+name Touchpad Wi-Fi
+version 1
+editions common pw4
+source https://github.com/jellydn/inkwell/tree/0db6dcbc8d55831b209889eef56f67d6518861a9
+provenance touchpad: src/ui/touchpad.c built with build-ui.sh's flags. Release touchpad-wifi-1 on jellydn/inkwell. Not reviewed by Inkwell: pragyaangaur/inkwell#41 holds Wi-Fi mode until it has pairing and encryption.
+licence MIT
+needs network Listens on TCP port 24800 on every interface while open, with no pairing and no encryption: anyone on the same network can connect. Opens that port in the firewall and closes it on exit or when killed.
+needs client The computer runs Deskflow, Input Leap or Barrier as a client with TLS off.
+needs root Runs as root, like every Inkwell app.
+file /usr/local/apps/touchpad-wifi/touchpad 755 47149f139bdf29a8b6559b6bb220e53c7a12d7f90ae92209ff2fac93dc042e04 https://github.com/jellydn/inkwell/releases/download/touchpad-wifi-1/touchpad
+home Touchpad Wi-Fi|touchpad|/usr/local/apps/touchpad-wifi/touchpad wifi
