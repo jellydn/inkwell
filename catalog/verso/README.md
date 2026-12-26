@@ -1,10 +1,10 @@
 # Verso (Inkwell PoC)
 
-[Verso](https://github.com/ShaderCompilation/Verso) is an e-reader for jailbroken Kindles: EPUB, PDF, CBZ/CBT, FB2, TXT and Markdown, with crengine for books and FBInk for the screen. This entry is Verso 0.6.8 with [ShaderCompilation/Verso#118](https://github.com/ShaderCompilation/Verso/pull/118), which lets it run without Amazon's powerd, as under Inkwell. #118 is not merged upstream yet, so this build comes from a fork.
+[Verso](https://github.com/ShaderCompilation/Verso) is an e-reader for jailbroken Kindles: EPUB, PDF, CBZ/CBT, FB2, TXT and Markdown, with crengine for books and FBInk for the screen. This entry is Verso 0.6.8 with [ShaderCompilation/Verso#118](https://github.com/ShaderCompilation/Verso/pull/118), which lets it run without Amazon's powerd, as under Inkwell. Verso's maintainer keeps #118 out of tree, so this build comes from the fork [jellydn/verso-inkwell](https://github.com/jellydn/verso-inkwell), which merges upstream `master` as it moves and lists its changes in `CHANGELOG.md`.
 
 ## Source
 
-- Commit: [jellydn/Verso@5bffcc0b](https://github.com/jellydn/Verso/tree/5bffcc0bf897f050adbd7721b227c70c00ca782c), Verso `master` at b788d6cd plus the four commits of #118:
+- Commit: [jellydn/verso-inkwell@5bffcc0b](https://github.com/jellydn/verso-inkwell/tree/5bffcc0bf897f050adbd7721b227c70c00ca782c), Verso `master` at b788d6cd plus the four commits of #118:
   - 395e7748 Launcher: start where lipc is missing and `/mnt/us` is noexec
   - 29e62c8d Run on a Kindle without powerd: Verso's own sleep and wake from the power button, `wlan down`/`up` around each suspend, the frontlight through sysfs
   - 92ca69c3 Read Wi-Fi from `wlan0` without powerd
@@ -17,7 +17,7 @@
 The zip comes from Verso's `scripts/package.sh`. Checkout with submodules, on macOS (Apple silicon):
 
 ```sh
-git clone --recurse-submodules https://github.com/jellydn/Verso && cd Verso
+git clone --recurse-submodules https://github.com/jellydn/verso-inkwell && cd verso-inkwell
 git checkout 5bffcc0bf897f050adbd7721b227c70c00ca782c && git submodule update --init --recursive
 export RUSTUP_TOOLCHAIN=1.100.1   # rustc 1.100.1, with the armv7-unknown-linux-musleabihf target
 VERSO_RELEASED=2026-12-25 scripts/package.sh --out pkg
@@ -30,7 +30,7 @@ The build uses cargo-zigbuild 0.17.1 with zig 0.17.1. `package.sh` also needs GN
 |---|---|
 | `verso-0.6.8.zip` | `996cfd5640cab88b0ab3db6807756604160f2d2a5c9750776d6886747a97f1d5` |
 
-Assets: [pre-release v0.6.8-inkwell-poc2](https://github.com/jellydn/Verso/releases/tag/v0.6.8-inkwell-poc2).
+Assets: [pre-release v0.6.8-inkwell-poc2](https://github.com/jellydn/verso-inkwell/releases/tag/v0.6.8-inkwell-poc2).
 
 ## What it installs and uses
 
