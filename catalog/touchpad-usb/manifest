@@ -1,0 +1,14 @@
+inkwell-app 1
+id touchpad-usb
+name Touchpad USB
+version 3
+editions common pw4
+boards pw4
+source https://github.com/jellydn/inkwell/tree/b543c15e03f79979bafbbaa933b75dfe3205d1dc
+provenance touchpad: src/ui/touchpad.c built with tools/in-alpine.sh and tools/kcc (alpine:3.24, clang 22.1.3, musl 1.2.6-r3); usb-hid: src/rootfs/usr/local/bin/usb-hid as committed. Release touchpad-usb-3 on jellydn/inkwell.
+licence MIT
+needs usb-port Unloads USB networking while open and puts the saved setup back on exit.
+needs root Runs as root, like every Inkwell app.
+file /usr/local/apps/touchpad-usb/touchpad 755 fab4a4c7f18ad2336b899bca83d7f0542a7d1095856eebf44fe00b74a02fbbfa https://github.com/jellydn/inkwell/releases/download/touchpad-usb-3/touchpad
+file /usr/local/apps/touchpad-usb/usb-hid 755 ed26bb18c400b23756ca7d300d6e828ba281b1420c46fdb5f26432a494c660fb https://github.com/jellydn/inkwell/releases/download/touchpad-usb-3/usb-hid
+home Touchpad|touchpad|/usr/local/apps/touchpad-usb/touchpad
