@@ -34,6 +34,7 @@ static FILE *fixture_fopen(const char *path, const char *mode) {
     int brightness = backlight && strstr(path, "/brightness");
     int limit = backlight && strstr(path, "/max_brightness");
     int persist = strcmp(path, "/mnt/us/linux/light") == 0;
+    if (strcmp(path, DISPLAY_CONF) == 0) { errno = ENOENT; return NULL; } /* defaults */
     if (strcmp(mode, "w") == 0 && (brightness || persist)) {
         if ((brightness && fail_write) || (persist && fail_save)) { errno = EIO; return NULL; }
         if (brightness) { ++writes; return fmemopen(written, sizeof written, "w"); }
