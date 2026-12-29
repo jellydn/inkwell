@@ -21,3 +21,9 @@ full_refresh_pages = 0"
 "$WORK/flash" 1 6 "refresh_log = no" 1 0
 "$WORK/flash" 1 3 "refresh_logs = yes
 full_refresh_pages = 3" 1 0
+"$WORK/flash" ghost 0
+"$WORK/flash" ghost 0 "ghost_flash = no"
+"$WORK/flash" ghost 1 "ghost_flash = yes"
+"$WORK/flash" ghost 1 "refresh_log = yes
+ghost_flash = 1"
+"$WORK/flash" ghost 0 "ghost_flash = yes" 0

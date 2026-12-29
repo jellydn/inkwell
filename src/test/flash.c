@@ -83,8 +83,74 @@ static void check_log(int expect_log) {
     check(!advanced_display() || strstr(first, " first-page 1072x1448+0+0 "), "the first page's flash says why");
 }
 
+/* A region update that clears a solid dark area flashes that region, with
+ * ghost_flash = yes on a PW4 in the PW4 edition.
+ * Usage: flash ghost <expected on 0|1> [conf] [pw4 release 0|1] */
+static int ghost_test(int on) {
+    board_is_pw4 = 1;
+    fill(0, 0, W, H, 0xFF);
+    check(flashed(0, 0, W, H, WF_GC16) == advanced_display(), "the first page flashes in the PW4 edition");
+
+    int f0 = flashes;
+    fill(100, 300, 256, 64, 0x00); /* a button is pressed */
+    refresh(100, 300, 256, 64, WF_GC16, 0, 0);
+    check(flashes == f0, "a region that turns dark stays partial");
+
+    fill(100, 300, 256, 64, 0xFF); /* and let go */
+    refresh(100, 300, 256, 64, WF_GC16, 0, 0);
+    int region_flash = flashes == f0 + 1 && region.left == 100 && region.top == 300 && region.width == 256;
+    check(on ? region_flash : flashes == f0, on ? "clearing it flashes its own region" : "clearing it stays partial when off");
+
+    /* big type: 3 of every 4 rows dark fills 75% of a tile, under the limit */
+    f0 = flashes;
+    for (int j = 0; j < 128; j++) if (j % 4) fill(400, 600 + j, 128, 1, 0x00);
+    refresh(400, 600, 128, 128, WF_GC16, 0, 0);
+    fill(400, 600, 128, 128, 0xFF);
+    refresh(400, 600, 128, 128, WF_GC16, 0, 0);
+    check(flashes == f0, "clearing big type stays partial");
+
+    /* A2 (typing, drawing) never flashes, even over solid black */
+    fill(100, 800, 256, 64, 0x00);
+    refresh(100, 800, 256, 64, WF_GC16, 0, 0);
+    fill(100, 800, 256, 64, 0xFF);
+    refresh(100, 800, 256, 64, WF_A2, 0, 0);
+    check(flashes == f0, "an A2 update stays partial");
+
+    /* another app drew a black header straight into the shared framebuffer;
+     * taking the screen back copies it, so clearing it flashes */
+    f0 = flashes;
+    fill(0, 0, W, 120, 0x00);
+    screen_taken_back();
+    fill(0, 0, W, 120, 0xFF);
+    refresh(0, 0, W, 120, WF_GC16, 0, 0);
+    check(flashes == f0 + on, "taking the screen back copies the other app's screen");
+
+    FILE *log = fopen(log_path, "r");
+    if (log) {
+        char line[160];
+        int named = 0;
+        while (fgets(line, sizeof line, log)) named += strstr(line, " ghost-flash 256x64+100+300 wf 2->2 full") != NULL;
+        fclose(log);
+        unlink(log_path);
+        check(named == on, "refresh_log says which update was a ghost flash");
+    }
+    free(fb);
+    printf("PASS mocked ghost flash %s: %u checks; no physical device validation\n", on ? "on" : "off", checks);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 3);
+    if (!strcmp(argv[1], "ghost")) {
+        conf = argc > 3 ? argv[3] : NULL;
+        pw4_release = argc > 4 ? atoi(argv[4]) : 1;
+        snprintf(log_path, sizeof log_path, "/tmp/flash-refresh-%d.log", (int)getpid());
+        unlink(log_path);
+        W = 1072; H = 1448; PITCH = 1088;
+        fb = calloc((size_t)PITCH, H);
+        assert(fb);
+        return ghost_test(atoi(argv[2]));
+    }
     board_is_pw4 = atoi(argv[1]);
     int every = atoi(argv[2]);
     conf = argc > 3 ? argv[3] : NULL;

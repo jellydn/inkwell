@@ -12,3 +12,8 @@
 # waveform. Use it to find which update left a ghost behind. It holds no text
 # from the screen, stops at 512 KB, and is gone after a restart.
 #refresh_log = yes
+
+# PW4 edition on a Paperwhite 4 only: flash the part of the screen where a
+# solid dark area (a pressed button, a menu, a black bar) turns white, which
+# otherwise leaves a ghost. Each app keeps a 1.5 MB copy of the screen for it.
+#ghost_flash = yes

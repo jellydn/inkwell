@@ -80,6 +80,7 @@ static unsigned char *fb;
 static unsigned marker;
 
 static void wait_last_update(void);
+static void shown_init(void);
 static int fb_open(void) {
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo f;
@@ -105,6 +106,7 @@ static int fb_open(void) {
     /* leave the panel idle for whichever app draws next */
     static int hooked;
     if (!hooked) { hooked = 1; atexit(wait_last_update); }
+    shown_init(); /* the last app's screen, still on the panel */
     return 0;
 }
 
@@ -314,6 +316,50 @@ static void refresh_log(const char *why, int x, int y, int w, int h, int wf, int
     fclose(f);
 }
 
+/* ghost_flash = yes in display.conf (PW4 edition on a PW4 only). The PW4
+ * sends partial grey updates as REAGL, which leaves a ghost where a solid
+ * dark area (a pressed button, a black header, a menu) turns white. With
+ * this on, refresh() keeps a copy of what the panel shows, about 1.5 MB, and
+ * sends an update that clears such an area as a GC16 flash of its region. */
+static int ghost_flash_on(void) {
+    static int on = -1;
+    if (on < 0) on = advanced_display() && board_pw4() && display_conf_yes("ghost_flash", 0);
+    return on;
+}
+static unsigned char *shown; /* in panel pixels, panel_w() wide */
+static unsigned char *panel_now(int *pitch) {
+    *pitch = screen_turned ? panel_pitch : PITCH;
+    return screen_turned ? panel_fb : fb;
+}
+static void shown_init(void) {
+    if (shown || !fb || !ghost_flash_on()) return;
+    int pp, pw = panel_w(), ph = panel_h();
+    unsigned char *p = panel_now(&pp);
+    shown = malloc((size_t)pw * ph);
+    for (int j = 0; shown && j < ph; j++) memcpy(shown + (size_t)j * pw, p + (size_t)j * pp, pw);
+}
+/* The 32x32 tiles of a region that were at least 90% dark and are now light.
+ * 90% counts only solid fills: big type such as home's clock fills at most
+ * 75% of a tile, so a minute change doesn't flash. */
+static int ghost_tiles(int x, int y, int w, int h) {
+    int pp, pw = panel_w(), tiles = 0;
+    unsigned char *p = panel_now(&pp);
+    for (int ty = y; ty < y + h; ty += 32)
+        for (int tx = x; tx < x + w; tx += 32) {
+            int n = 0, cleared = 0;
+            for (int j = ty; j < ty + 32 && j < y + h; j++)
+                for (int i = tx; i < tx + 32 && i < x + w; i++, n++)
+                    cleared += shown[(size_t)j * pw + i] < 0x60 && p[(size_t)j * pp + i] >= 0xC0;
+            if (cleared * 10 >= n * 9) tiles++;
+        }
+    return tiles;
+}
+static void shown_update(int x, int y, int w, int h) {
+    int pp, pw = panel_w();
+    unsigned char *p = panel_now(&pp);
+    for (int j = y; j < y + h; j++) memcpy(shown + (size_t)j * pw + x, p + (size_t)j * pp + x, w);
+}
+
 /* full=1 flashes the panel and clears ghosting, full=0 changes only what
  * changed. Drawing can carry on straight away, and wait is almost never
  * needed (but see wait_last_update).
@@ -365,8 +411,16 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
      * so the two can't collide; 1 s covers the slowest waveform */
     if (big && board_pw4() && last_mk && mono_ms() - last_mk_ms < 1000) wait_last_update();
     if (screen_turned) canvas_copy(x, y, w, h); /* after the wait, for the same reason */
+    shown_init();
+    if (shown && !full && (wf == WF_GC16 || wf == WF_GL16) && ghost_tiles(x, y, w, h)) {
+        wf = WF_GC16;
+        full = 1;
+        why = "ghost-flash";
+        if (big) pages_since_flash = 0;
+    }
     refresh_log(why, x, y, w, h, wf, full);
     unsigned mk = send_update(x, y, w, h, wf, full);
+    if (mk && shown) shown_update(x, y, w, h);
     if (mk) { last_mk = mk; last_mk_ms = mono_ms(); }
     if (!mk) {
         /* refused even after retrying: one last try as a plain full update */
@@ -383,7 +437,12 @@ static void refresh(int x, int y, int w, int h, int wf, int full, int wait) {
     }
 }
 /* For an app that ran another one and is about to draw over its screen. */
-static void screen_taken_back(void) { first_page_pending = 1; }
+static void screen_taken_back(void) {
+    first_page_pending = 1;
+    free(shown); /* the other app's screen is on the panel now */
+    shown = 0;
+    shown_init();
+}
 static void refresh_all(void) { refresh(0, 0, W, H, WF_GC16, 1, 1); }
 
 /* A screen change. Partial GC16 only redraws pixels that changed, which is
