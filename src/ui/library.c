@@ -316,6 +316,7 @@ static void detail(const opds_entry *entry) {
                         unlink(part);
                         rc = curl_get(url, part, "Downloading");
                     }
+                    if (rc == 22) { unlink(part); toast("The server refused this book."); sleep(2); break; } /* the login worked for the list */
                     if (rc) { unlink(part); say_failure(rc); break; }
                     if (rename(part, path)) { unlink(part); toast("Could not save the book."); sleep(2); break; }
                 }
