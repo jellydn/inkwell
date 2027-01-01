@@ -544,7 +544,6 @@ int main(int argc, char **argv) {
      * it, while unplugging lets the ordinary suspend proceed. */
     unlink(wifi_flag);
     unlink(awake_flag);
-    put(charger, "1\n");
     check(wario_usb_attached(), "PW3 with USB uses awake standby");
     board_is_pw4 = 1;
     check(!wario_usb_attached(), "PW4 keeps its own suspend path");
