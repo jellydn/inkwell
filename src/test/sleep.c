@@ -560,6 +560,7 @@ int main(int argc, char **argv) {
     get(power_state, state, sizeof state);
     check(!strcmp(state, "mem\n") && suspend_logged(log), "PW3 USB standby suspends after unplug");
     put(wario_present, "1\n");
+    put(green_led, "1\n");
     standby_led_off();
     get(green_led, state, sizeof state);
     check(!strcmp(state, "1\n"), "USB standby preserves the charger indicator");
