@@ -183,6 +183,32 @@ static void file_names(void) {
     check(strlen(out) == 117 + 5 && out[116] == 'a' && out[117] == '.', "a long title is cut before a character cut in two");
 }
 
+static void refresh_link(void) {
+    static opds_feed old, fresh;
+    char out[OPDS_URL];
+    parse("<feed><entry><id>urn:book:1</id><title>One</title><link rel='http://opds-spec.org/acquisition' href='/get?book=1&amp;sig=old' type='application/epub+zip'/></entry></feed>");
+    old = feed;
+    parse("<feed><entry><id>urn:book:2</id><title>Two</title><link rel='http://opds-spec.org/acquisition' href='/get?book=2' type='application/epub+zip'/></entry><entry><id>urn:book:1</id><title>One updated</title><link rel='http://opds-spec.org/acquisition' href='/get?book=1&amp;sig=new' type='application/epub+zip'/></entry></feed>");
+    fresh = feed;
+    same(old.e[0].id, "urn:book:1", "Atom entry ID is retained");
+    check(opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "retry finds the same book despite a shared path and changed title");
+    same(out, "https://example.com/get?book=1&sig=new", "retry URL identifies the selected book");
+    fresh.n = 1;
+    check(!opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "another book on the same path is not retried");
+    fresh.n = 2;
+    fresh.e[0] = fresh.e[1];
+    check(!opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "duplicate candidates are not retried");
+    fresh.n = 1;
+    strcpy(fresh.e[0].href, old.e[0].href);
+    check(!opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "unchanged links are not retried");
+    old.e[0].id[0] = fresh.e[0].id[0] = 0;
+    strcpy(fresh.e[0].title, old.e[0].title);
+    strcpy(fresh.e[0].href, "/get?book=1&sig=new");
+    check(opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "unique legacy entry with matching metadata can be retried");
+    strcpy(fresh.e[0].type, "application/pdf");
+    check(!opds_refresh_link("https://example.com/opds", &old.e[0], &fresh, out, sizeof out), "changed format is not retried");
+}
+
 int main(void) {
     acquisition_feed();
     navigation_feed();
@@ -190,6 +216,7 @@ int main(void) {
     resolve();
     search();
     file_names();
+    refresh_link();
     printf("PASS opds: %u checks\n", checks);
     return 0;
 }

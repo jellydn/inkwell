@@ -261,15 +261,11 @@ static void open_in_books(const char *path, const char *title) {
  * again and puts the book's new link in url. 0 when the feed fails, or when
  * the book is gone or has the same link, so a wrong password is not retried. */
 static int fresh_link(const opds_entry *b, char *url, int n) {
-    size_t path = strcspn(b->href, "?");
     if (fetch(stack[depth])) return 0;
-    for (int i = 0; i < feed.n; i++) {
-        const opds_entry *e = &feed.e[i];
-        if (e->shelf || strcspn(e->href, "?") != path || strncmp(e->href, b->href, path) || !strcmp(e->href, b->href)) continue;
-        opds_resolve(stack[depth], e->href, url, n);
-        return 1;
-    }
-    return 0;
+    int per = per_page();
+    if (top >= feed.n) top = feed.n ? (feed.n - 1) / per * per : 0;
+    else top = top / per * per;
+    return opds_refresh_link(stack[depth], b, &feed, url, n);
 }
 
 /* Title, authors and summary, with Download and read, or Read. The entry is

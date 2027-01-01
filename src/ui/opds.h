@@ -14,7 +14,7 @@
 #define OPDS_MAX 100
 #define OPDS_URL 1024
 
-typedef struct { char title[300], author[200], summary[1500], href[OPDS_URL], type[100]; int shelf; } opds_entry;
+typedef struct { char title[300], author[200], summary[1500], href[OPDS_URL], type[100], id[OPDS_URL]; int shelf; } opds_entry;
 typedef struct {
     char title[200], next[OPDS_URL], search[OPDS_URL];
     int total; /* opensearch:totalResults, 0 when the feed does not say */
@@ -128,6 +128,7 @@ static int opds_entry_parse(const char *p, opds_entry *b) {
     int best = 0;
     memset(b, 0, sizeof *b);
     opds_tag(p, "title", b->title, sizeof b->title);
+    opds_tag(p, "id", b->id, sizeof b->id);
     if (!opds_tag(p, "summary", b->summary, sizeof b->summary)) opds_tag(p, "content", b->summary, sizeof b->summary);
     for (const char *q = p; (q = opds_tag(q, "name", name, sizeof name));) {
         size_t l = strlen(b->author);
@@ -220,6 +221,29 @@ static void opds_resolve(const char *base, const char *href, char *out, int n) {
     if (href[0] == '?') { snprintf(out, n, "%.*s%s", (int)(end - base), base, href); return; }
     while (end > path && end[-1] != '/') end--;
     snprintf(out, n, "%.*s%s%s", (int)(end - base), base, end == path ? "/" : "", href);
+}
+
+/* An expired acquisition link can only be replaced by a unique entry for
+ * the same book and format. Some servers share one download path across
+ * their whole catalogue and identify the book in its query string. */
+static int opds_refresh_link(const char *base, const opds_entry *old,
+                             const opds_feed *feed, char *url, int n) {
+    size_t path = strcspn(old->href, "?");
+    if (!path) return 0;
+    const opds_entry *match = NULL;
+    for (int i = 0; i < feed->n; i++) {
+        const opds_entry *e = &feed->e[i];
+        if (e->shelf || strcmp(e->type, old->type) ||
+            strcspn(e->href, "?") != path || strncmp(e->href, old->href, path)) continue;
+        if (old->id[0] || e->id[0]) {
+            if (!old->id[0] || strcmp(old->id, e->id)) continue;
+        } else if (strcmp(old->title, e->title) || strcmp(old->author, e->author)) continue;
+        if (match) return 0;
+        match = e;
+    }
+    if (!match || !strcmp(match->href, old->href)) return 0;
+    opds_resolve(base, match->href, url, n);
+    return 1;
 }
 
 /* The search address: the template with {searchTerms} replaced by the
