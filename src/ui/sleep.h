@@ -433,6 +433,13 @@ static void sleep_panel(void) {
     while (!woke) {
         /* The cover may have reopened while drawing or syncing. */
         if (cover_event() == COVER_OPENED) break;
+        /* On PW3, USB-attached mem suspend can early-resume and strand the
+         * Hall IRQ. Keep the sleep screen up until wake or unplug; after
+         * unplug, the normal suspend path can save battery. */
+        if (wario_usb_attached()) {
+            if (wait_for_power(1000)) break;
+            continue;
+        }
         /* The write returns once the Kindle wakes. The kernel can refuse
          * (a driver busy, or the USB cable in), and the write then fails
          * at once: stay on the sleep screen until the button instead of
