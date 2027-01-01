@@ -164,7 +164,7 @@ Turn on **Beta releases** on the same screen to also get prereleases, such as `1
 
 The Library reads its settings from `linux/library.conf` on the Kindle's drive. Copy `linux/library.conf.example` from the release to `library.conf` and set `url =` to the address of your server's OPDS catalogue, such as `http://192.168.1.10:8765/api/v1/opds` for BookOrbit or `http://192.168.1.10:8083/opds` for Calibre-Web. Servers that ask for a login also need `user =` and `pass =`. BookOrbit wants an OPDS user from its settings, not your web login. The login travels unencrypted over `http://`, so keep it to a network you trust or use HTTPS. Library sends the configured login only when requesting URLs on the configured origin.
 
-Books are saved under their title with the ending for their format, preferring EPUB, then PDF, MOBI, FB2, CBZ and text. A book already in `documents` says "on device" and opens without Wi-Fi. Over SSH, `library --check` prints the start of the catalogue and `library --check "some words"` a search of it, without touching the screen. Reading progress stays on the Kindle and is not sent back to the server.
+Books are saved under their title with the ending for their format, preferring EPUB, then PDF, MOBI, FB2, CBZ and text. A book already in `documents` says "on device" and opens without Wi-Fi. When the server refuses a download, Library loads the list again and tries once more if the book has a new link, as BookOrbit gives a book a new link when it changes on the server. Over SSH, `library --check` prints the start of the catalogue and `library --check "some words"` a search of it, without touching the screen. Reading progress stays on the Kindle and is not sent back to the server.
 
 ## Apps from a catalog
 

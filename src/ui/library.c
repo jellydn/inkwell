@@ -256,8 +256,27 @@ static void open_in_books(const char *path, const char *title) {
     screen_taken_back();
 }
 
-/* Title, authors and summary, with Download and read, or Read. */
-static void detail(const opds_entry *b) {
+/* Some servers sign their download links and refuse an old link once the
+ * book changes on the server (BookOrbit answers 409). Fetches the open feed
+ * again and puts the book's new link in url. 0 when the feed fails, or when
+ * the book is gone or has the same link, so a wrong password is not retried. */
+static int fresh_link(const opds_entry *b, char *url, int n) {
+    size_t path = strcspn(b->href, "?");
+    if (fetch(stack[depth])) return 0;
+    for (int i = 0; i < feed.n; i++) {
+        const opds_entry *e = &feed.e[i];
+        if (e->shelf || strcspn(e->href, "?") != path || strncmp(e->href, b->href, path) || !strcmp(e->href, b->href)) continue;
+        opds_resolve(stack[depth], e->href, url, n);
+        return 1;
+    }
+    return 0;
+}
+
+/* Title, authors and summary, with Download and read, or Read. The entry is
+ * copied, as fresh_link replaces the feed it came from. */
+static void detail(const opds_entry *entry) {
+    opds_entry copy = *entry;
+    const opds_entry *b = &copy;
     char path[400];
     book_path(b, path, sizeof path);
     for (;;) {
@@ -293,6 +312,10 @@ static void detail(const opds_entry *b) {
                     snprintf(part, sizeof part, "%s.part", path);
                     unlink(part);
                     int rc = curl_get(url, part, "Downloading");
+                    if (rc == 22 && fresh_link(b, url, sizeof url)) {
+                        unlink(part);
+                        rc = curl_get(url, part, "Downloading");
+                    }
                     if (rc) { unlink(part); say_failure(rc); break; }
                     if (rename(part, path)) { unlink(part); toast("Could not save the book."); sleep(2); break; }
                 }
