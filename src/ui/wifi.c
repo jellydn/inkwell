@@ -232,12 +232,15 @@ static void do_scan(void) {
     refresh(0, STATUS_Y, W, H - STATUS_Y, WF_GC16, 0, 0);
 }
 
-static void renew_dhcp(void) {
+/* SIGUSR1 asks udhcpc for a lease, SIGUSR2 gives the lease back and takes
+ * the address off wlan0. */
+static void signal_dhcp(int sig) {
     FILE *f = fopen(UDHCPC_PID, "r");
     int pid = 0;
     if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
-    if (pid > 0) kill(pid, SIGUSR1);
+    if (pid > 0) kill(pid, sig);
 }
+static void renew_dhcp(void) { signal_dhcp(SIGUSR1); }
 
 /* Waits for the link and an address, showing progress. Returns 1 when connected. */
 static int wait_connected(const char *ssid) {
@@ -324,10 +327,12 @@ static void toggle_power(void) {
         FILE *f = fopen(OFF_FLAG, "w");
         if (f) fclose(f);
         wpa("disconnect", 0, 0, 0);
+        signal_dhcp(SIGUSR2); /* without an address, home and apps see Wi-Fi as off */
         nnets = 0;
     } else {
         unlink(OFF_FLAG);
         wpa("reconnect", 0, 0, 0);
+        renew_dhcp();
     }
     sync();
     read_status();
