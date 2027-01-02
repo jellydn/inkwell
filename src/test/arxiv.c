@@ -40,6 +40,7 @@ int main(void) {
         {"epub_url = https://example.com/arxiv/paper.epub\n", 0},
         {"epub_url = https://example.com/%s/%s.epub\n", 0},
         {"epub_url = https://example.com/arxiv/%d.epub\n", 0},
+        {"epub_url = https://example.com/arxiv?paper=%s\n", 0},
         {"epub_url = https://%s.example.com/x\n", 0},
         {"epub_url = https://user:pw@example.com/%s\n", 0},
         {"epub_url = ftp://example.com/%s\n", 0},
@@ -65,13 +66,13 @@ int main(void) {
     assert(paper_url("../1706.03762", url, sizeof url) && paper_url("1706.03762 x", url, sizeof url));
 
     /* Getting EPUBs from the stand-in converter. A saved PDF is never touched. */
-    paper a = {"1706.03762", "A", "", ""}, b = {"hep-th/9901001", "B", "", ""}, c = {"2001.01234", "C", "", ""}, d = {"2002.00002", "D", "", ""};
+    paper a = {"1706.03762", "A", "", ""}, b = {"hep-th/9901001", "B", "", ""}, c = {"2001.01234", "C", "", ""}, d = {"2002.00002", "D", "", ""}, truncated = {"2003.00003", "E", "", ""};
     char path[200], pdf[200];
     epub_url[0] = 0;
     assert(get_epub(&a, 0) && !have_epub(a.id)); /* no converter: nothing is contacted */
     snprintf(epub_url, sizeof epub_url, "http://127.0.0.1:%s/arxiv/%%s.epub", getenv("PORT"));
-    paper *all[] = {&a, &b, &c, &d};
-    for (int i = 0; i < 4; i++) {
+    paper *all[] = {&a, &b, &c, &d, &truncated};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
         pdf_path(all[i]->id, pdf, sizeof pdf);
         FILE *f = fopen(pdf, "w");
         fputs("%PDF-1.5 saved", f);
@@ -90,7 +91,8 @@ int main(void) {
     assert(get_epub(&c, 0) && !have_epub(c.id)); /* 404: the converter had only the PDF */
     snprintf(epub_token, sizeof epub_token, "s3cret");
     assert(get_epub(&d, 0) && !have_epub(d.id)); /* a redirect is not followed */
-    for (int i = 0; i < 4; i++) {
+    assert(get_epub(&truncated, 0) && !have_epub(truncated.id)); /* leading ZIP entry alone is not an EPUB */
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
         epub_path(all[i]->id, path, sizeof path);
         strcat(path, ".part");
         assert(access(path, F_OK)); /* no partial file is left */

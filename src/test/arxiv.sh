@@ -23,6 +23,7 @@ answers = {
     "/arxiv/1706.03762.epub": (200, epub.getvalue()),
     "/arxiv/hep-th/9901001.epub": (200, b"<html>Not an EPUB</html>"),
     "/arxiv/2002.00002.epub": (302, b""),
+    "/arxiv/2003.00003.epub": (200, epub.getvalue()[:58]),
 }
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -47,13 +48,16 @@ mkdir -p arxiv linux
 ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wno-unused-function -Wno-unused-variable -fno-omit-frame-pointer \
     -fsanitize=address,undefined -I"$ROOT/third_party/stb" "-DADIR=\"$WORK/arxiv\"" "-DCONF=\"$WORK/linux/arxiv.conf\"" \
     "$ROOT/src/test/arxiv.c" -lm -o test
-PORT=$(cat port) ASAN_OPTIONS=detect_leaks=1 ./test
+mkdir curl-home
+printf "location\n" > curl-home/.curlrc
+PORT=$(cat port) CURL_HOME="$WORK/curl-home" ASAN_OPTIONS=detect_leaks=1 ./test
 # What the converter saw: each paper once, the token only where it was set,
 # and no request to where the redirect pointed.
 expected="/arxiv/1706.03762.epub auth=Bearer s3cret
 /arxiv/hep-th/9901001.epub auth=-
 /arxiv/2001.01234.epub auth=-
-/arxiv/2002.00002.epub auth=Bearer s3cret"
+/arxiv/2002.00002.epub auth=Bearer s3cret
+/arxiv/2003.00003.epub auth=Bearer s3cret"
 [ "$(cat requests.log)" = "$expected" ] || { echo "FAIL converter requests:"; cat requests.log; exit 1; }
 echo "PASS arXiv EPUB requests reach only the converter, with the token only when set"
 python3 "$ROOT/src/test/arxiv.py"

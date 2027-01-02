@@ -33,11 +33,11 @@ static void safe_name(const char *id, char *out, int n) {
 static void pdf_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.pdf", s); }
 static void abs_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.txt", s); }
 static void epub_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.epub", s); }
+static int epub_ok(const char *path);
 static int have_epub(const char *id) {
     char p[200];
-    struct stat sb;
     epub_path(id, p, sizeof p);
-    return stat(p, &sb) == 0 && sb.st_size > 0;
+    return epub_ok(p);
 }
 
 static void load_index(void) {
@@ -94,7 +94,9 @@ static int valid_conf(const char *url, const char *token) {
     size_t len = strcspn(host, "/?#");
     if (!len || memchr(host, '@', len) || host[len] != '/') return 0;
     const char *mark = strchr(url, '%');
-    return mark && mark > host + len && mark[1] == 's' && !strchr(mark + 1, '%');
+    const char *query = strchr(host + len, '?');
+    return mark && mark > host + len && (!query || mark < query) && !strchr(url, '#') &&
+           mark[1] == 's' && !strchr(mark + 1, '%');
 }
 
 static void load_conf(void) {
@@ -122,20 +124,44 @@ static int paper_url(const char *id, char *out, int n) {
     char plain[64];
     if (normalise(id, plain, sizeof plain) || strcmp(plain, id)) return -1;
     const char *mark = strstr(epub_url, "%s");
+    if (!mark) return -1;
     return snprintf(out, n, "%.*s%s%s", (int)(mark - epub_url), epub_url, id, mark + 2) >= n ? -1 : 0;
 }
 
-/* An EPUB starts with its stored mimetype entry (EPUB OCF). An error page,
- * a redirect or a cut-off answer does not. */
+/* The EPUB must have its stored mimetype and a complete ZIP directory.
+ * A successful HTTP response containing only the leading entry is not enough. */
+static unsigned zip_u16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
+static unsigned long zip_u32(const unsigned char *p) { return zip_u16(p) | (unsigned long)zip_u16(p + 2) << 16; }
 static int epub_ok(const char *path) {
-    unsigned char h[80];
+    unsigned char h[58];
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    size_t got = fread(h, 1, sizeof h, f);
+    int ok = 0;
+    if (fread(h, 1, sizeof h, f) != sizeof h || memcmp(h, "PK\3\4", 4) ||
+        zip_u16(h + 8) || zip_u32(h + 18) != 20 || zip_u32(h + 22) != 20 ||
+        zip_u16(h + 26) != 8 || zip_u16(h + 28) ||
+        memcmp(h + 30, "mimetypeapplication/epub+zip", 28)) goto done;
+    if (fseek(f, 0, SEEK_END)) goto done;
+    long size = ftell(f);
+    if (size < 80) goto done;
+    /* The EOCD can be followed by up to 65,535 bytes of ZIP comment. */
+    static unsigned char tail[65557];
+    size_t n = size < (long)sizeof tail ? (size_t)size : sizeof tail;
+    if (fseek(f, size - (long)n, SEEK_SET) || fread(tail, 1, n, f) != n) goto done;
+    for (long i = (long)n - 22; i >= 0; i--) {
+        const unsigned char *e = tail + i;
+        if (memcmp(e, "PK\5\6", 4) || i + 22 + zip_u16(e + 20) != n) continue;
+        unsigned long offset = zip_u32(e + 16), length = zip_u32(e + 12);
+        unsigned long end = (unsigned long)(size - (long)n + i);
+        if (zip_u16(e + 4) || zip_u16(e + 6) || !zip_u16(e + 10) ||
+            zip_u16(e + 8) != zip_u16(e + 10) || offset < sizeof h ||
+            offset > end || length < 46 || length > end - offset) continue;
+        if (!fseek(f, (long)offset, SEEK_SET) && fread(h, 1, 4, f) == 4 && !memcmp(h, "PK\1\2", 4)) ok = 1;
+        break;
+    }
+done:
     fclose(f);
-    if (got < 58 || memcmp(h, "PK\3\4", 4)) return 0;
-    int name = h[26] | h[27] << 8, extra = h[28] | h[29] << 8, at = 30 + name + extra;
-    return name == 8 && !memcmp(h + 30, "mimetype", 8) && at + 20 <= (int)got && !memcmp(h + at, "application/epub+zip", 20);
+    return ok;
 }
 
 /* ---- talking to arXiv ------------------------------------------------------------------ */
@@ -153,7 +179,7 @@ static int curl(const char *url, const char *out, const char *what, const char *
         if (token) { dup2(fd[0], 0); close(fd[0]); close(fd[1]); }
         dup2(null, 1);
         dup2(null, 2);
-        if (token) execlp("curl", "curl", "-sf", "--proto", "=http,https", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)",
+        if (token) execlp("curl", "curl", "-q", "-sf", "--globoff", "--no-location", "--proto", "=http,https", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)",
                           "-K", "-", "-o", out, "--", url, (char *)0);
         else execlp("curl", "curl", "-sfL", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)", "-o", out, url, (char *)0);
         _exit(127);
