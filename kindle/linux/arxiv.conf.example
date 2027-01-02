@@ -1,0 +1,13 @@
+# Settings for the arXiv app. Copy this to arxiv.conf in the linux folder on
+# the Kindle's drive. Lines starting with # are comments. Without this file,
+# the arXiv app saves PDFs only and contacts no other server.
+
+# A converter you run yourself that makes a reflowable EPUB from an arXiv
+# paper, such as paper-to-epub behind a small web server. %s is replaced by
+# the paper number, such as 2612.02442 or hep-th/9901001. The Kindle sends
+# only that number, and the token if there is one.
+#epub_url = https://papers.example.com/arxiv/%s.epub
+
+# Sent as "Authorization: Bearer <token>". A token needs an https:// address,
+# and it goes only to that address: redirects are not followed.
+#epub_token = change-me

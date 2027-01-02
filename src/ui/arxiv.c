@@ -1,12 +1,20 @@
 /* arxiv: discover papers, search arXiv or open a paper by number.
- * arxiv-fetch provides metadata. Saved PDFs open in Books. */
+ * arxiv-fetch provides metadata. Saved PDFs open in Books.
+ * With linux/arxiv.conf, a converter the owner runs gives each saved paper
+ * a reflowable EPUB too (see arxiv.conf.example). Without it, nothing
+ * else is contacted. */
 #include "ui.h"
 #include <ctype.h>
 #include <strings.h>
 #include <signal.h>
 #include <sys/wait.h>
 
+#ifndef ADIR
 #define ADIR "/mnt/us/arxiv"
+#endif
+#ifndef CONF
+#define CONF "/mnt/us/linux/arxiv.conf"
+#endif
 #define INDEX ADIR "/papers.txt"
 #ifndef FETCH
 #define FETCH "/usr/local/bin/arxiv-fetch"
@@ -24,6 +32,13 @@ static void safe_name(const char *id, char *out, int n) {
 }
 static void pdf_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.pdf", s); }
 static void abs_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.txt", s); }
+static void epub_path(const char *id, char *out, int n) { char s[64]; safe_name(id, s, sizeof s); snprintf(out, n, ADIR "/%s.epub", s); }
+static int have_epub(const char *id) {
+    char p[200];
+    struct stat sb;
+    epub_path(id, p, sizeof p);
+    return stat(p, &sb) == 0 && sb.st_size > 0;
+}
 
 static void load_index(void) {
     char line[1400];
@@ -57,15 +72,99 @@ static int find_saved(const char *id) {
 
 /* ---- talking to arXiv ------------------------------------------------------------------ */
 
-/* Runs curl and waits. While it runs, shows how much has arrived. */
-static int curl(const char *url, const char *out, const char *what) {
+/* ---- the EPUB converter in linux/arxiv.conf ---------------------------------------------- */
+
+static char epub_url[400], epub_token[256]; /* no EPUBs while epub_url is empty */
+
+static char *trim(char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    char *e = s + strlen(s);
+    while (e > s && strchr(" \t\r\n", e[-1])) *--e = 0;
+    return s;
+}
+
+/* An http or https address with a host, no login in it, no spaces or quotes,
+ * and one %s after the host for the paper number. A token needs https. */
+static int valid_conf(const char *url, const char *token) {
+    int https = !strncmp(url, "https://", 8);
+    if (!https && (strncmp(url, "http://", 7) || *token)) return 0;
+    for (const char *c = url; *c; c++) if (*c <= ' ' || *c == '"' || *c == '\\' || *c == 0x7f) return 0;
+    for (const char *c = token; *c; c++) if (*c <= ' ' || *c == '"' || *c == '\\' || *c >= 0x7f) return 0;
+    const char *host = url + (https ? 8 : 7);
+    size_t len = strcspn(host, "/?#");
+    if (!len || memchr(host, '@', len) || host[len] != '/') return 0;
+    const char *mark = strchr(url, '%');
+    return mark && mark > host + len && mark[1] == 's' && !strchr(mark + 1, '%');
+}
+
+static void load_conf(void) {
+    char line[800], url[400] = "", token[256] = "";
+    epub_url[0] = epub_token[0] = 0;
+    FILE *f = fopen(CONF, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq) continue;
+        *eq = 0;
+        char *k = trim(line), *v = trim(eq + 1);
+        if (!strcmp(k, "epub_url")) snprintf(url, sizeof url, "%s", v);
+        else if (!strcmp(k, "epub_token")) snprintf(token, sizeof token, "%s", v);
+    }
+    if (f) fclose(f);
+    if (*url && valid_conf(url, token)) {
+        snprintf(epub_url, sizeof epub_url, "%s", url);
+        snprintf(epub_token, sizeof epub_token, "%s", token);
+    }
+}
+
+static int normalise(const char *in, char *out, int n);
+/* The converter's address for one paper. -1 unless id is a plain arXiv number. */
+static int paper_url(const char *id, char *out, int n) {
+    char plain[64];
+    if (normalise(id, plain, sizeof plain) || strcmp(plain, id)) return -1;
+    const char *mark = strstr(epub_url, "%s");
+    return snprintf(out, n, "%.*s%s%s", (int)(mark - epub_url), epub_url, id, mark + 2) >= n ? -1 : 0;
+}
+
+/* An EPUB starts with its stored mimetype entry (EPUB OCF). An error page,
+ * a redirect or a cut-off answer does not. */
+static int epub_ok(const char *path) {
+    unsigned char h[80];
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t got = fread(h, 1, sizeof h, f);
+    fclose(f);
+    if (got < 58 || memcmp(h, "PK\3\4", 4)) return 0;
+    int name = h[26] | h[27] << 8, extra = h[28] | h[29] << 8, at = 30 + name + extra;
+    return name == 8 && !memcmp(h + 30, "mimetype", 8) && at + 20 <= (int)got && !memcmp(h + at, "application/epub+zip", 20);
+}
+
+/* ---- talking to arXiv ------------------------------------------------------------------ */
+
+/* Runs curl and waits. While it runs, shows how much has arrived. With a
+ * token (the converter, maybe ""), the token reaches curl on its standard
+ * input, so it is not in the process list, and redirects are not followed,
+ * so it goes only to the configured server. */
+static int curl(const char *url, const char *out, const char *what, const char *token) {
+    int fd[2];
+    if (token && pipe(fd)) return -1;
     pid_t pid = fork();
     if (pid == 0) {
         int null = open("/dev/null", O_WRONLY);
+        if (token) { dup2(fd[0], 0); close(fd[0]); close(fd[1]); }
         dup2(null, 1);
         dup2(null, 2);
-        execlp("curl", "curl", "-sfL", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)", "-o", out, url, (char *)0);
+        if (token) execlp("curl", "curl", "-sf", "--proto", "=http,https", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)",
+                          "-K", "-", "-o", out, "--", url, (char *)0);
+        else execlp("curl", "curl", "-sfL", "--max-time", "180", "-A", "Mozilla/5.0 (Inkwell e-reader)", "-o", out, url, (char *)0);
         _exit(127);
+    }
+    if (token) {
+        close(fd[0]);
+        FILE *k = fdopen(fd[1], "w");
+        if (k) {
+            if (pid > 0 && *token) fprintf(k, "header = \"Authorization: Bearer %s\"\n", token);
+            fclose(k);
+        } else close(fd[1]);
     }
     if (pid < 0) return -1;
     int st = 0;
@@ -85,6 +184,22 @@ static int curl(const char *url, const char *out, const char *what) {
         usleep(300000);
     }
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+/* Gets a saved paper's EPUB from the converter into <id>.epub, through a
+ * partial file, showing what while it runs. 0 when it is in place. The PDF
+ * and abstract are not touched. */
+static int get_epub(const paper *p, const char *what) {
+    char url[600], out[200], part[210];
+    if (!epub_url[0] || paper_url(p->id, url, sizeof url)) return -1;
+    epub_path(p->id, out, sizeof out);
+    snprintf(part, sizeof part, "%s.part", out);
+    unlink(part);
+    if (curl(url, part, what, epub_token) || !epub_ok(part) || rename(part, out)) {
+        unlink(part);
+        return -1;
+    }
+    return 0;
 }
 
 /* Metadata arrives in one bounded batch. A temporary file instead of a
@@ -277,9 +392,15 @@ static void draw_main(void) {
 
 /* ---- reading ------------------------------------------------------------------------------- */
 
-static void open_reader(const paper *pp) {
+/* The EPUB when there is one, unless the PDF is asked for. */
+static void read_path(const paper *pp, int pdf, char *out, int n) {
+    if (!pdf && have_epub(pp->id)) epub_path(pp->id, out, n);
+    else pdf_path(pp->id, out, n);
+}
+
+static void open_reader(const paper *pp, int pdf) {
     char p[200];
-    pdf_path(pp->id, p, sizeof p);
+    read_path(pp, pdf, p, sizeof p);
     wait_last_update(); /* see eink.h: Books must not draw over an update in flight */
     pid_t pid = fork();
     if (pid == 0) { execl("/usr/local/bin/books", "books", p, pp->title, (char *)0); _exit(127); }
@@ -288,7 +409,8 @@ static void open_reader(const paper *pp) {
     screen_taken_back();
 }
 
-/* One paper: title, authors, date, abstract, and Save, Read or Remove. */
+/* One paper: title, authors, date, abstract, and Save, Read or Remove.
+ * With a converter, a saved paper also has PDF, or Get EPUB until it has one. */
 static void detail(paper *pp, const char *summary) {
     int is_saved = !summary || find_saved(pp->id) >= 0;
     paper p = *pp;
@@ -301,7 +423,9 @@ static void detail(paper *pp, const char *summary) {
     } else snprintf(ab, sizeof ab, "%s", summary);
     int confirm = 0;
     for (;;) {
-        rect main_b = {MARGIN, H - 140, 440, 100}, side_b = {W - MARGIN - 400, H - 140, 400, 100};
+        int epub = is_saved && have_epub(p.id), three = is_saved && (epub || epub_url[0]);
+        rect main_b = {MARGIN, H - 140, three ? 320 : 440, 100}, mid_b = {MARGIN + 340, H - 140, 260, 100};
+        rect side_b = three ? (rect){W - MARGIN - 340, H - 140, 340, 100} : (rect){W - MARGIN - 400, H - 140, 400, 100};
         header(p.id);
         int y = wrapped(&f_serif_bold, 54, MARGIN, 180, W - 2 * MARGIN, 62, 4, p.title, BLACK) + 18;
         y = wrapped(&f_ui, 30, MARGIN, y, W - 2 * MARGIN, 40, 3, p.authors, 0x30) + 6;
@@ -311,6 +435,7 @@ static void detail(paper *pp, const char *summary) {
         int lines = (H - 170 - y) / 42;
         wrapped(&f_serif, 34, MARGIN, y, W - 2 * MARGIN, 42, lines, ab[0] ? ab : "No abstract.", BLACK);
         pill(main_b, is_saved ? "Read" : "Save offline", 1);
+        if (three) pill(mid_b, epub ? "PDF" : "Get EPUB", 0);
         pill(side_b, is_saved ? (confirm ? "Tap to confirm" : "Remove") : "Back", 0);
         flip();
         for (;;) {
@@ -319,12 +444,18 @@ static void detail(paper *pp, const char *summary) {
             if (e.type == EV_DOWN) {
                 if (hit(back_btn, e.x, e.y)) press_on(back_btn);
                 else if (hit(main_b, e.x, e.y)) press_on(main_b);
+                else if (three && hit(mid_b, e.x, e.y)) press_on(mid_b);
                 else if (hit(side_b, e.x, e.y)) press_on(side_b);
                 continue;
             }
             if (e.type != EV_TAP) continue;
             press_forget();
             if (hit(back_btn, e.x, e.y) || (!is_saved && hit(side_b, e.x, e.y))) return;
+            if (three && hit(mid_b, e.x, e.y)) {
+                if (!epub && get_epub(&p, "Getting the EPUB...")) { toast("No EPUB for this paper."); sleep(2); break; }
+                open_reader(&p, epub);
+                break;
+            }
             if (hit(main_b, e.x, e.y)) {
                 if (!is_saved) {
                     if (nsaved >= 300) { toast("Remove a saved paper first."); sleep(2); break; }
@@ -334,7 +465,7 @@ static void detail(paper *pp, const char *summary) {
                     snprintf(part, sizeof part, "%s.part", out);
                     snprintf(url, sizeof url, "https://arxiv.org/pdf/%s", p.id);
                     unlink(part);
-                    if (curl(url, part, "Downloading...")) {
+                    if (curl(url, part, "Downloading...", 0)) {
                         unlink(part);
                         toast("The download failed. Is Wi-Fi on?");
                         sleep(2);
@@ -353,8 +484,9 @@ static void detail(paper *pp, const char *summary) {
                     saved[nsaved++] = p;
                     save_index();
                     is_saved = 1;
+                    if (epub_url[0] && get_epub(&p, "Getting the EPUB...")) { toast("No EPUB for this paper. The PDF is saved."); sleep(2); }
                 }
-                open_reader(&p);
+                open_reader(&p, 0);
                 break;
             }
             if (is_saved && hit(side_b, e.x, e.y)) {
@@ -362,6 +494,8 @@ static void detail(paper *pp, const char *summary) {
                 char a[200];
                 pdf_path(p.id, a, sizeof a); unlink(a);
                 abs_path(p.id, a, sizeof a); unlink(a);
+                epub_path(p.id, a, sizeof a); unlink(a);
+                strcat(a, ".part"); unlink(a);
                 int k = find_saved(p.id);
                 if (k >= 0) { memmove(&saved[k], &saved[k + 1], sizeof *saved * (nsaved - k - 1)); nsaved--; }
                 save_index();
@@ -377,6 +511,7 @@ int main(void) {
     input_open();
     signal(SIGPIPE, SIG_IGN);
     load_index();
+    load_conf();
     show(TRENDING, "");
     for (;;) {
         if (top && top >= total()) top -= PER;
