@@ -112,6 +112,15 @@ static int on_charger(void) {
 #ifndef WARIO_GREEN_LED_CTRL
 #define WARIO_GREEN_LED_CTRL "/sys/class/leds/max77696-leds.0/device/ctrl"
 #endif
+/* The PW3's Hall IRQ can stop delivering events after a USB-attached mem
+ * suspend. Only an explicit charger-presence reading selects awake standby;
+ * PW4 has a separate power path. */
+static int wario_usb_attached(void) {
+    if (board_pw4()) return 0;
+    char present[16];
+    board_read(WARIO_CHARGER_PRESENT, present, sizeof present);
+    return !strcmp(present, "1");
+}
 static void standby_led_off(void) {
     if (board_pw4()) return;
     char present[16];

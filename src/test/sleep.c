@@ -524,6 +524,7 @@ int main(int argc, char **argv) {
     standby_led_off();
     get(green_led, state, sizeof state);
     check(!strcmp(state, "1\n"), "unknown charger presence leaves indicator untouched");
+    check(!wario_usb_attached(), "unknown charger presence keeps normal suspend selection");
 
     put(wifi_flag, "");
     put(awake_flag, "");
@@ -539,13 +540,41 @@ int main(int argc, char **argv) {
     put(green_led, "1\n");
     put(wario_present, "1\n");
 
+    /* PW3 with USB attached stays on the sleep screen. A power press wakes
+     * it, while unplugging lets the ordinary suspend proceed. */
+    unlink(wifi_flag);
+    unlink(awake_flag);
+    check(wario_usb_attached(), "PW3 with USB uses awake standby");
+    board_is_pw4 = 1;
+    check(!wario_usb_attached(), "PW4 keeps its own suspend path");
+    board_is_pw4 = 0;
+    press_power();
+    sleep_once(log, sizeof log);
+    get(power_state, state, sizeof state);
+    check(!state[0] && !log[0], "PW3 USB standby wakes without mem suspend");
+    pid_t unplug = fork();
+    if (unplug == 0) { usleep(100000); put(wario_present, "0\n"); _exit(0); }
+    if (unplug < 0) return 2;
+    sleep_once(log, sizeof log);
+    waitpid(unplug, 0, 0);
+    get(power_state, state, sizeof state);
+    check(!strcmp(state, "mem\n") && suspend_logged(log), "PW3 USB standby suspends after unplug");
+    put(wario_present, "1\n");
+    put(green_led, "1\n");
+    standby_led_off();
+    get(green_led, state, sizeof state);
+    check(!strcmp(state, "1\n"), "USB standby preserves the charger indicator");
+    put(wario_present, "0\n");
+    put(wifi_flag, "");
+    put(awake_flag, "");
+
     t = sleep_once(log, sizeof log);
     get(power_state, state, sizeof state);
     check(t >= AWAKE_SECS && t < AWAKE_SECS + 2, "keep on while asleep stays up for AWAKE_SECS");
     check(!strcmp(state, "mem\n"), "then it suspends anyway");
     check(suspend_logged(log), "and logs that suspend");
     get(green_led, state, sizeof state);
-    check(!strcmp(state, "1\n"), "standby preserves a connected charger indicator");
+    check(!strcmp(state, "0\n"), "battery standby clears the green power LED");
     unlink(wario_present);
 
     /* The kernel refuses (a directory can't be opened for writing): the
