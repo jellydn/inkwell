@@ -238,7 +238,11 @@ static void signal_dhcp(int sig) {
     FILE *f = fopen(UDHCPC_PID, "r");
     int pid = 0;
     if (f) { if (fscanf(f, "%d", &pid) != 1) pid = 0; fclose(f); }
-    if (pid > 0) kill(pid, sig);
+    if (pid <= 1) return;
+    char path[64], comm[32];
+    snprintf(path, sizeof path, "/proc/%d/comm", pid);
+    board_read(path, comm, sizeof comm);
+    if (!strcmp(comm, "udhcpc")) kill(pid, sig);
 }
 static void renew_dhcp(void) { signal_dhcp(SIGUSR1); }
 

@@ -162,7 +162,7 @@ static void draw_status(void) {
     text_right(&f_ui_bold, 28, rx, STATUS_Y - 2, buf, BLACK);
     rx -= text_width(&f_ui_bold, 28, buf) + 70;
     battery_glyph(rx, STATUS_Y + 2, 26, pct, strcmp(st, "Charging") == 0);
-    if (ip_of("wlan0", ip) == 0) {
+    if (access("/mnt/us/linux/wifi.off", F_OK) != 0 && ip_of("wlan0", ip) == 0) {
         rx -= 50;
         for (int i = 1; i <= 3; i++) arc(rx, STATUS_Y + 30, 9.0f * i, 4, 3.93f, 5.50f, BLACK);
         disc(rx, STATUS_Y + 29, 3.5f, BLACK);
