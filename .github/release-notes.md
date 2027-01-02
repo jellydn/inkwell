@@ -27,6 +27,8 @@ The zip holds two folders, `linux` and `documents`. It needs about 1.5 GB of fre
 
 **Common RC.4 fix.** The Wario green power/status LED is cleared before battery standby, addressing a kernel race where suspend cancels the power button’s delayed LED-off work. The patch was confirmed on a physical PW3 and experimental PW2; the released Common image still targets PW3 and PW4. Charging indicators are preserved and the PW4 path is unchanged. See #94 and #95.
 
+**Common RC.5 fix.** On PW3, USB-attached kernel suspend could strand Hall cover events. RC.5 keeps the sleep screen awake when the Wario charger explicitly reports connected, then suspends normally after unplugging. A PW3 tester confirmed the exact patch with USB and battery power/cover sleep and wake, continuing Hall events, and stock UI handback. The final Common RC.5 image still needs physical and OTA validation. PW4 behavior is unchanged. See #83 and #96.
+
 **Release validation**
 
 The dedicated PW4 v1.9.0 release is promoted from the physical RC.3 tests on 5.18.1 and 5.12.4; the final versioned package is built from the same runtime source. The Common v1.8.0 candidate remains feature-frozen for physical testing on PW3 and PW4. Report the exact edition, device model and stock firmware version. Check installation or OTA from a previous beta, Home and app launch, sleep/wake and Wi-Fi reconnect, Books status and retained user data, rollback, and returning to the stock Kindle UI. On PW4, test normal behavior before enabling optional power saving; Bluetooth is optional and limited to firmware 5.12.4 (build 360278). Use a backup of your own files before testing. Hibernation and Firefox remain separate experimental proposals.
